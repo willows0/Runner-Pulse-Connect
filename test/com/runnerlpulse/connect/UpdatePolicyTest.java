@@ -15,10 +15,11 @@ final class UpdatePolicyTest {
         test(!UpdatePolicy.validRelease(31,32,"3.2","//other.invalid/app.apk"));
         test(!UpdatePolicy.validRelease(31,32,"3.2","/runner-pulse.apk?redirect=x"));
         long now = 100000L;
-        test(UpdatePolicy.snoozed(32,32,now+UpdatePolicy.SNOOZE_MS,now));
-        test(!UpdatePolicy.snoozed(33,32,now+1000,now));
-        test(!UpdatePolicy.snoozed(32,32,now,now));
-        test(!UpdatePolicy.snoozed(32,32,now+UpdatePolicy.SNOOZE_MS+1,now));
+        test(!UpdatePolicy.shouldPrompt(32,32,0,now));
+        test(UpdatePolicy.shouldPrompt(33,32,0,now));
+        test(UpdatePolicy.shouldPrompt(32,-1,0,now));
+        test(!UpdatePolicy.shouldPrompt(32,-1,now+60000,now));
+        test(UpdatePolicy.shouldPrompt(32,-1,now,now));
         System.out.println(n+" update policy tests passed");
     }
 }
