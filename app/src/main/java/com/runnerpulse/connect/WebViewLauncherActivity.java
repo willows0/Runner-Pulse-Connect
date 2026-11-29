@@ -234,13 +234,24 @@ public final class WebViewLauncherActivity extends Activity {
         settings.setAllowContentAccess(true);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
-        settings.setUserAgentString(settings.getUserAgentString() + " RunnerPulseAndroidWebView/1");
+        String versionMarker = "";
+        try { versionMarker = " RunnerPulseVersion/" + getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); }
+        catch (PackageManager.NameNotFoundException ignored) { }
+        settings.setUserAgentString(settings.getUserAgentString() + " RunnerPulseAndroidWebView/1" + versionMarker);
         web.addJavascriptInterface(new Object() {
             @JavascriptInterface public void requestSpeechInput() {
                 runOnUiThread(() -> {
                     // Consentito soltanto al sito Runner Pulse caricato via HTTPS.
                     if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
                     startSpeechInput();
+                });
+            }
+            @JavascriptInterface public void openTestUpdate(String path) {
+                runOnUiThread(() -> {
+                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (path == null || !path.matches("/runner-pulse[.]apk[?]testTicket=[a-f0-9]{64}")) return;
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://runner-pulse-web.onrender.com" + path))); }
+                    catch (Exception ignored) { }
                 });
             }
             @JavascriptInterface public void requestPushToken() {
