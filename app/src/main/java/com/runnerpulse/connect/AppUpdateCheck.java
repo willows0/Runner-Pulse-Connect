@@ -3,7 +3,6 @@ package com.runnerpulse.connect;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,7 +26,9 @@ final class AppUpdateCheck {
     private static final int MAX_RESPONSE = 16384;
     private final Activity activity;
     private final BooleanSupplier safeToPrompt;
-    private final SharedPreferences prefs;
+    private long dismissedThisVisit = -1;
+    private long downloadCooldownUntil;
+    private boolean directDownload;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private boolean destroyed, foreground, checking;
@@ -46,9 +47,22 @@ final class AppUpdateCheck {
     AppUpdateCheck(Activity activity, BooleanSupplier safeToPrompt) {
         this.activity = activity;
         this.safeToPrompt = safeToPrompt;
-        prefs = activity.getSharedPreferences("rp_app_updates", Activity.MODE_PRIVATE);
     }
-    void resume() { foreground = true; schedule(4000); }
+    void resume() {
+        foreground = true;
+        dismissedThisVisit = -1;
+        nextCheck = 0;
+        schedule(1000);
+    }
+    void requestNow(boolean download) {
+        directDownload |= download;
+        dismissedThisVisit = -1;
+        downloadCooldownUntil = 0;
+        nextCheck = 0;
+        pending = null;
+        if (dialog != null) dialog.dismiss();
+        schedule(0);
+    }
     void pause() { foreground = false; handler.removeCallbacks(tick); }
     void focus() { if (foreground) schedule(1000); }
     void destroy() {
@@ -87,6 +101,7 @@ final class AppUpdateCheck {
             handler.post(() -> {
                 if (destroyed) return;
                 checking = false; pending = result;
+                if (success && result == null) directDownload = false;
                 nextCheck = SystemClock.elapsedRealtime() + (success ? CHECK_INTERVAL_MS : RETRY_INTERVAL_MS);
                 if (foreground) schedule(0);
             });
@@ -109,14 +124,22 @@ final class AppUpdateCheck {
             }
         } finally { c.disconnect(); }
     }
-    private void postpone(Release r) {
-        prefs.edit().putLong("version", r.code).putLong("until", System.currentTimeMillis() + UpdatePolicy.SNOOZE_MS).apply();
+    private void postpone(Release r) { dismissedThisVisit = r.code; }
+    private void download(Release r) {
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ORIGIN + UpdatePolicy.DOWNLOAD_PATH)));
+            downloadCooldownUntil = SystemClock.elapsedRealtime() + 60000;
+            postpone(r);
+        } catch (Exception ex) {
+            Toast.makeText(activity, "Apri runner-pulse-web.onrender.com dal browser per scaricare l'app.", Toast.LENGTH_LONG).show();
+        }
     }
     private void showIfNeeded() {
         Release r = pending;
         pending = null;
         if (r == null) return;
-        if (UpdatePolicy.snoozed(r.code, prefs.getLong("version", -1), prefs.getLong("until", 0), System.currentTimeMillis())) {
+        if (directDownload) { directDownload = false; download(r); schedule(CHECK_INTERVAL_MS); return; }
+        if (!UpdatePolicy.shouldPrompt(r.code, dismissedThisVisit, downloadCooldownUntil, SystemClock.elapsedRealtime())) {
             schedule(CHECK_INTERVAL_MS); return;
         }
         String message = "È disponibile Runner Pulse " + r.name + ".\n\n" +
@@ -126,15 +149,7 @@ final class AppUpdateCheck {
             .setTitle("Aggiornamento disponibile")
             .setMessage(message)
             .setNegativeButton("Più tardi", (d, w) -> postpone(r))
-            .setPositiveButton("Aggiorna ora", (d, w) -> {
-                try {
-                    // Fixed first-party HTTPS URL, not a URL supplied by the manifest.
-                    activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ORIGIN + UpdatePolicy.DOWNLOAD_PATH)));
-                    postpone(r);
-                } catch (Exception ex) {
-                    Toast.makeText(activity, "Apri runner-pulse-web.onrender.com dal browser per scaricare l'app.", Toast.LENGTH_LONG).show();
-                }
-            }).setOnCancelListener(d -> postpone(r)).create();
+            .setPositiveButton("Aggiorna ora", (d, w) -> download(r)).setOnCancelListener(d -> postpone(r)).create();
         dialog.setOnDismissListener(d -> { dialog = null; if (!destroyed) schedule(CHECK_INTERVAL_MS); });
         dialog.show();
     }

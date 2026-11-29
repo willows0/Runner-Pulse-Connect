@@ -486,6 +486,12 @@ public final class WebViewLauncherActivity extends Activity {
         if (web == null || intent == null || !intent.hasExtra("runnerpulse_notification_path")) return;
         String path = intent.getStringExtra("runnerpulse_notification_path");
         intent.removeExtra("runnerpulse_notification_path");
+        boolean updateDownload = intent.getBooleanExtra("runnerpulse_update_download", false);
+        intent.removeExtra("runnerpulse_update_download");
+        if ("/index.html?appUpdate=1".equals(path) && appUpdateCheck != null) {
+            appUpdateCheck.requestNow(updateDownload);
+            return;
+        }
         if (path != null && path.startsWith("/") && !path.startsWith("//")) web.loadUrl(HOME.substring(0, HOME.length()-1) + path);
     }
     private void receiveHealthCallback(Intent intent) {

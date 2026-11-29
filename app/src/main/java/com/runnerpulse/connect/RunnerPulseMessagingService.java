@@ -31,7 +31,16 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         createChannel(this);
         String title = data.getOrDefault("title", "Runner Pulse · Coach AI");
         String body = data.getOrDefault("body", "Hai un nuovo messaggio dal Coach.");
+        boolean update = "app_update".equals(data.get("type"));
+        if (update) {
+            try {
+                long offered = Long.parseLong(data.getOrDefault("versionCode", "0"));
+                long installed = getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+                if (offered <= installed || offered > 2100000000L) return;
+            } catch (Exception e) { return; }
+        }
         String path = data.getOrDefault("url", "/index.html?weeklyCoach=1");
+        if (update) path = "/index.html?appUpdate=1";
         if (!path.startsWith("/") || path.startsWith("//")) path = "/index.html?weeklyCoach=1";
         Intent intent = new Intent(this, WebViewLauncherActivity.class);
         intent.setAction(Intent.ACTION_VIEW);
@@ -41,6 +50,13 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         NotificationCompat.Builder n = new NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher).setContentTitle(title).setContentText(body)
             .setAutoCancel(true).setContentIntent(pending).setPriority(NotificationCompat.PRIORITY_DEFAULT);
+        if (update) {
+            Intent download = new Intent(intent);
+            download.putExtra("runnerpulse_update_download", true);
+            PendingIntent action = PendingIntent.getActivity(this, 84321, download, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            n.addAction(android.R.drawable.stat_sys_download, "Aggiorna", action);
+            n.setStyle(new NotificationCompat.BigTextStyle().bigText(body));
+        }
         getSystemService(NotificationManager.class).notify(data.getOrDefault("tag", "runnerpulse-coach").hashCode(), n.build());
     }
 }
