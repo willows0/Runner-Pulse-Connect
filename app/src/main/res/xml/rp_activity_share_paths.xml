@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="rp_cards" path="rp_shared_cards/" />
+    <cache-path name="rp_medal_camera" path="rp_medal_camera/" />
 </paths>
