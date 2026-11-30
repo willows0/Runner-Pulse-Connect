@@ -20,6 +20,13 @@ final class UpdatePolicyTest {
         test(UpdatePolicy.shouldPrompt(32,-1,0,now));
         test(!UpdatePolicy.shouldPrompt(32,-1,now+60000,now));
         test(UpdatePolicy.shouldPrompt(32,-1,now,now));
+        long until = now + UpdatePolicy.POSTPONE_MS;
+        test(UpdatePolicy.isPostponed(35,35,until,now));
+        test(UpdatePolicy.isPostponed(35,35,until,now+60000));
+        test(!UpdatePolicy.isPostponed(36,35,until,now));
+        test(!UpdatePolicy.isPostponed(35,35,until,until));
+        test(!UpdatePolicy.isPostponed(35,-1,0,now));
+        test(!UpdatePolicy.isPostponed(35,35,until,now-1));
         System.out.println(n+" update policy tests passed");
     }
 }
