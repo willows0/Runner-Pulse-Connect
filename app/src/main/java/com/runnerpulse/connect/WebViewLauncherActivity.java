@@ -40,6 +40,34 @@ import androidx.browser.customtabs.CustomTabsIntent;
 /** Full-screen web shell. Google OAuth cannot be completed inside embedded WebView. */
 public final class WebViewLauncherActivity extends Activity {
     private static final String HOME = "https://runner-pulse-web.onrender.com/";
+    private long lastActivityShare = -2000;
+    private void shareActivityImage(String encoded) {
+        try {
+            byte[] png = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT);
+            if (png.length < 24 || png.length > 3_750_000 || png[0] != (byte)0x89 || png[1] != 80 || png[2] != 78 || png[3] != 71 || png[4] != 13 || png[5] != 10 || png[6] != 26 || png[7] != 10) throw new IllegalArgumentException("PNG");
+            android.graphics.BitmapFactory.Options options = new android.graphics.BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length, options);
+            if (options.outWidth != 1080 || options.outHeight != 1350 || !"image/png".equals(options.outMimeType)) throw new IllegalArgumentException("Dimensioni PNG");
+            java.io.File folder = new java.io.File(getCacheDir(), "rp_shared_cards");
+            if (!folder.isDirectory() && !folder.mkdirs()) throw new java.io.IOException("cache");
+            java.io.File[] files = folder.listFiles();
+            if (files != null) for (java.io.File old : files) {
+                if (old.isFile() && old.getName().startsWith("runner-pulse-") && old.lastModified() < System.currentTimeMillis() - 86400000L) old.delete();
+            }
+            java.io.File file = java.io.File.createTempFile("runner-pulse-", ".png", folder);
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write(png); }
+            Uri uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".activityshare", file);
+            Intent send = new Intent(Intent.ACTION_SEND).setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.setClipData(android.content.ClipData.newRawUri("Runner Pulse", uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "Condividi Runner Pulse"));
+        } catch (Exception error) {
+            android.widget.Toast.makeText(this, "Impossibile condividere l'immagine", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private static final int FILE_CHOOSER_REQUEST = 8021;
     private static final int SPEECH_INPUT_REQUEST = 8023;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -239,6 +267,17 @@ public final class WebViewLauncherActivity extends Activity {
         catch (PackageManager.NameNotFoundException ignored) { }
         settings.setUserAgentString(settings.getUserAgentString() + " RunnerPulseAndroidWebView/1" + versionMarker);
         web.addJavascriptInterface(new Object() {
+            @JavascriptInterface public void shareActivityPng(String encoded) {
+                // Only accepts a small, locally rendered PNG. Never reads arbitrary paths.
+                if (encoded == null || encoded.length() > 5_000_000) return;
+                runOnUiThread(() -> {
+                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (SystemClock.elapsedRealtime() - lastActivityShare < 1200) return;
+                    lastActivityShare = SystemClock.elapsedRealtime();
+                    shareActivityImage(encoded);
+                });
+            }
+
             @JavascriptInterface public void requestSpeechInput() {
                 runOnUiThread(() -> {
                     // Consentito soltanto al sito Runner Pulse caricato via HTTPS.
