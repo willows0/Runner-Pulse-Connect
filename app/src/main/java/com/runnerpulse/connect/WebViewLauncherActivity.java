@@ -71,6 +71,46 @@ public final class WebViewLauncherActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 8021;
     private static final int SPEECH_INPUT_REQUEST = 8023;
     private ValueCallback<Uri[]> fileChooserCallback;
+    private Uri medalCameraUri;
+    private java.io.File medalCameraFile;
+    private boolean imageOnly(WebChromeClient.FileChooserParams params) {
+        String[] accept = params == null ? null : params.getAcceptTypes();
+        if (accept == null || accept.length == 0) return false;
+        boolean found = false;
+        for (String item : accept) for (String part : item.split(",")) {
+            String mime = part.trim().toLowerCase(java.util.Locale.ROOT);
+            if (mime.isEmpty()) continue;
+            if (!mime.startsWith("image/")) return false;
+            found = true;
+        }
+        return found;
+    }
+    private void clearMedalCamera(boolean delete) {
+        if (medalCameraUri != null) {
+            try { revokeUriPermission(medalCameraUri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
+            catch (Exception ignored) { }
+        }
+        if (delete && medalCameraFile != null) medalCameraFile.delete();
+        medalCameraUri = null; medalCameraFile = null;
+    }
+    private boolean launchMedalCamera() {
+        try {
+            java.io.File folder = new java.io.File(getCacheDir(), "rp_medal_camera");
+            if (!folder.isDirectory() && !folder.mkdirs()) return false;
+            java.io.File[] files = folder.listFiles();
+            if (files != null) for (java.io.File old : files) {
+                if (old.isFile() && old.getName().startsWith("medal-") && old.lastModified() < System.currentTimeMillis() - 86400000L) old.delete();
+            }
+            medalCameraFile = java.io.File.createTempFile("medal-", ".jpg", folder);
+            medalCameraUri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".activityshare", medalCameraFile);
+            Intent take = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            take.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, medalCameraUri);
+            take.setClipData(android.content.ClipData.newRawUri("Medaglia", medalCameraUri));
+            take.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(take, FILE_CHOOSER_REQUEST);
+            return true;
+        } catch (Exception ignored) { clearMedalCamera(true); return false; }
+    }
     private WebView web;
     private AppUpdateCheck appUpdateCheck;
     private ProgressBar progress;
@@ -358,12 +398,15 @@ public final class WebViewLauncherActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView view,
                     ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
+                clearMedalCamera(true);
                 fileChooserCallback = callback;
+                boolean images = imageOnly(params);
+                if (images && params.isCaptureEnabled() && launchMedalCamera()) return true;
                 try {
                     Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     picker.addCategory(Intent.CATEGORY_OPENABLE);
-                    picker.setType("*/*");
-                    picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    picker.setType(images ? "image/*" : "*/*");
+                    if (!images) picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
                         "application/octet-stream", "application/zip", "application/x-zip-compressed",
                         "application/vnd.ant.fit", "application/xml", "text/xml", "*/*"});
                     startActivityForResult(picker, FILE_CHOOSER_REQUEST);
@@ -468,8 +511,14 @@ public final class WebViewLauncherActivity extends Activity {
         if (requestCode != FILE_CHOOSER_REQUEST) return;
         ValueCallback<Uri[]> callback = fileChooserCallback;
         fileChooserCallback = null;
-        if (callback == null) return;
+        if (callback == null) { clearMedalCamera(true); return; }
         Uri[] uris = null;
+        if (medalCameraUri != null) {
+            if (resultCode == RESULT_OK && medalCameraFile != null && medalCameraFile.length() > 0) uris = new Uri[]{medalCameraUri};
+            clearMedalCamera(uris == null);
+            callback.onReceiveValue(uris);
+            return;
+        }
         if (resultCode == RESULT_OK && data != null) {
             if (data.getClipData() != null) {
                 int count = data.getClipData().getItemCount();
@@ -668,5 +717,5 @@ public final class WebViewLauncherActivity extends Activity {
             finish();
         }
     }
-    @Override protected void onDestroy() { if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { if (appUpdateCheck != null) appUpdateCheck.destroy(); clearMedalCamera(true); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
