@@ -3,6 +3,7 @@ package com.runnerpulse.connect;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -25,6 +26,7 @@ final class AppUpdateCheck {
     private static final long RETRY_INTERVAL_MS = 60L * 1000;
     private static final int MAX_RESPONSE = 16384;
     private final Activity activity;
+    private final SharedPreferences postponement;
     private final BooleanSupplier safeToPrompt;
     private long dismissedThisVisit = -1;
     private long downloadCooldownUntil;
@@ -46,6 +48,7 @@ final class AppUpdateCheck {
     }
     AppUpdateCheck(Activity activity, BooleanSupplier safeToPrompt) {
         this.activity = activity;
+        this.postponement = activity.getSharedPreferences("rp_update_postponement_v1", Activity.MODE_PRIVATE);
         this.safeToPrompt = safeToPrompt;
     }
     void resume() {
@@ -56,6 +59,7 @@ final class AppUpdateCheck {
     }
     void requestNow(boolean download) {
         directDownload |= download;
+        postponement.edit().remove("code").remove("until").apply();
         dismissedThisVisit = -1;
         downloadCooldownUntil = 0;
         nextCheck = 0;
@@ -124,7 +128,11 @@ final class AppUpdateCheck {
             }
         } finally { c.disconnect(); }
     }
-    private void postpone(Release r) { dismissedThisVisit = r.code; }
+    private void postpone(Release r) {
+        dismissedThisVisit = r.code;
+        postponement.edit().putLong("code", r.code)
+            .putLong("until", System.currentTimeMillis() + UpdatePolicy.POSTPONE_MS).apply();
+    }
     private void download(Release r) {
         try {
             activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ORIGIN + UpdatePolicy.DOWNLOAD_PATH)));
@@ -139,7 +147,9 @@ final class AppUpdateCheck {
         pending = null;
         if (r == null) return;
         if (directDownload) { directDownload = false; download(r); schedule(CHECK_INTERVAL_MS); return; }
-        if (!UpdatePolicy.shouldPrompt(r.code, dismissedThisVisit, downloadCooldownUntil, SystemClock.elapsedRealtime())) {
+        if (UpdatePolicy.isPostponed(r.code, postponement.getLong("code", -1),
+                postponement.getLong("until", 0), System.currentTimeMillis()) ||
+            !UpdatePolicy.shouldPrompt(r.code, dismissedThisVisit, downloadCooldownUntil, SystemClock.elapsedRealtime())) {
             schedule(CHECK_INTERVAL_MS); return;
         }
         String message = "È disponibile Runner Pulse " + r.name + ".\n\n" +
@@ -148,7 +158,7 @@ final class AppUpdateCheck {
         dialog = new AlertDialog.Builder(activity)
             .setTitle("Aggiornamento disponibile")
             .setMessage(message)
-            .setNegativeButton("Più tardi", (d, w) -> postpone(r))
+            .setNegativeButton("Ricordamelo domani", (d, w) -> postpone(r))
             .setPositiveButton("Aggiorna ora", (d, w) -> download(r)).setOnCancelListener(d -> postpone(r)).create();
         dialog.setOnDismissListener(d -> { dialog = null; if (!destroyed) schedule(CHECK_INTERVAL_MS); });
         dialog.show();
