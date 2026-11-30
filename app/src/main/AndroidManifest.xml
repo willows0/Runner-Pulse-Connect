@@ -10,6 +10,11 @@
     <uses-permission android:name="android.permission.health.READ_RESTING_HEART_RATE"/>
     <queries><package android:name="com.google.android.apps.healthdata"/></queries>
     <application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:label="Runner Pulse" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false">
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.activityshare"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/rp_activity_share_paths" />
+        </provider>
         <service android:name=".RunnerPulseMessagingService" android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT"/>
@@ -35,7 +40,7 @@
         <activity android:name=".SafeLauncherActivity" android:exported="false" android:launchMode="singleTop" />
         <!-- Verified TWA is the app entry point; keep DirectLauncherActivity as a fallback. -->
         <activity android:name=".DiagnosticLauncherActivity" android:exported="false" android:launchMode="singleTop" />
-        <activity android:name=".WebViewLauncherActivity" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize">
+        <activity android:name=".WebViewLauncherActivity" android:exported="true" android:launchMode="singleTask" android:configChanges="orientation|screenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -45,6 +50,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="runnerpulseauth" android:host="callback" />
+            </intent-filter>
+            <!-- Ritorno da Google Calendar; la connessione è verificata dal server, non dall'URI. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="runnerpulsecalendar" android:host="callback" />
             </intent-filter>
         </activity>
         <activity android:name=".TwaLauncherActivity" android:exported="true" android:launchMode="singleTop">
