@@ -71,46 +71,6 @@ public final class WebViewLauncherActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 8021;
     private static final int SPEECH_INPUT_REQUEST = 8023;
     private ValueCallback<Uri[]> fileChooserCallback;
-    private Uri medalCameraUri;
-    private java.io.File medalCameraFile;
-    private boolean imageOnly(WebChromeClient.FileChooserParams params) {
-        String[] accept = params == null ? null : params.getAcceptTypes();
-        if (accept == null || accept.length == 0) return false;
-        boolean found = false;
-        for (String item : accept) for (String part : item.split(",")) {
-            String mime = part.trim().toLowerCase(java.util.Locale.ROOT);
-            if (mime.isEmpty()) continue;
-            if (!mime.startsWith("image/")) return false;
-            found = true;
-        }
-        return found;
-    }
-    private void clearMedalCamera(boolean delete) {
-        if (medalCameraUri != null) {
-            try { revokeUriPermission(medalCameraUri, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION); }
-            catch (Exception ignored) { }
-        }
-        if (delete && medalCameraFile != null) medalCameraFile.delete();
-        medalCameraUri = null; medalCameraFile = null;
-    }
-    private boolean launchMedalCamera() {
-        try {
-            java.io.File folder = new java.io.File(getCacheDir(), "rp_medal_camera");
-            if (!folder.isDirectory() && !folder.mkdirs()) return false;
-            java.io.File[] files = folder.listFiles();
-            if (files != null) for (java.io.File old : files) {
-                if (old.isFile() && old.getName().startsWith("medal-") && old.lastModified() < System.currentTimeMillis() - 86400000L) old.delete();
-            }
-            medalCameraFile = java.io.File.createTempFile("medal-", ".jpg", folder);
-            medalCameraUri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".activityshare", medalCameraFile);
-            Intent take = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
-            take.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, medalCameraUri);
-            take.setClipData(android.content.ClipData.newRawUri("Medaglia", medalCameraUri));
-            take.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            startActivityForResult(take, FILE_CHOOSER_REQUEST);
-            return true;
-        } catch (Exception ignored) { clearMedalCamera(true); return false; }
-    }
     private WebView web;
     private AppUpdateCheck appUpdateCheck;
     private ProgressBar progress;
@@ -120,6 +80,35 @@ public final class WebViewLauncherActivity extends Activity {
     private FrameLayout splash;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int splashChecks;
+    private int startupAttempts;
+    private int startupGeneration;
+    private boolean startupComplete;
+    private boolean startupFailed;
+    private final Runnable startupRetry = () -> {
+        if (web != null && !startupComplete && !startupFailed) {
+            if (startupAttempts >= 8) startupFailure(); else web.loadUrl(HOME);
+        }
+    };
+    private void retryStartup() {
+        if (startupComplete || startupFailed || web == null) return;
+        handler.removeCallbacks(startupRetry);
+        if (startupAttempts >= 8) { startupFailure(); return; }
+        handler.postDelayed(startupRetry, Math.min(12000L, 3000L + startupAttempts * 1000L));
+    }
+    private void startupFailure() {
+        startupFailed = true;
+        handler.removeCallbacks(startupRetry);
+        // Keep the native overlay opaque, even when Render is returning an error page.
+        progress.setVisibility(View.GONE);
+        error.setText("Runner Pulse non è ancora disponibile. Tocca qui per riprovare.");
+        error.setGravity(android.view.Gravity.CENTER);
+        error.setVisibility(View.VISIBLE);
+        error.setOnClickListener(v -> {
+            startupFailed = false; startupAttempts = 0;
+            error.setVisibility(View.GONE); progress.setVisibility(View.VISIBLE);
+            web.loadUrl(HOME);
+        });
+    }
     private void dismissSplash() {
         if (splash == null) return;
         FrameLayout old = splash;
@@ -267,6 +256,7 @@ public final class WebViewLauncherActivity extends Activity {
         frame.addView(web, new FrameLayout.LayoutParams(-1, -1));
         splash = new FrameLayout(this);
         splash.setBackgroundColor(Color.rgb(244, 113, 28));
+        splash.setClickable(true);
         frame.addView(splash, new FrameLayout.LayoutParams(-1, -1));
         TextView splashTitle = new TextView(this);
         splashTitle.setText("RUNNER PULSE");
@@ -281,6 +271,11 @@ public final class WebViewLauncherActivity extends Activity {
         progress.setIndeterminate(true);
         progress.setProgressTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
         progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        TextView splashMessage = new TextView(this);
+        splashMessage.setText("Caricamento…");
+        splashMessage.setTextSize(16); splashMessage.setTextColor(Color.WHITE); splashMessage.setGravity(android.view.Gravity.CENTER);
+        FrameLayout.LayoutParams messageParams = new FrameLayout.LayoutParams(-1, 48, android.view.Gravity.CENTER);
+        messageParams.topMargin = 180; splash.addView(splashMessage, messageParams);
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, 12, android.view.Gravity.CENTER);
         p.leftMargin=70; p.rightMargin=70; p.topMargin=80;
         splash.addView(progress, p);
@@ -398,15 +393,12 @@ public final class WebViewLauncherActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView view,
                     ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
-                clearMedalCamera(true);
                 fileChooserCallback = callback;
-                boolean images = imageOnly(params);
-                if (images && params.isCaptureEnabled() && launchMedalCamera()) return true;
                 try {
                     Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                     picker.addCategory(Intent.CATEGORY_OPENABLE);
-                    picker.setType(images ? "image/*" : "*/*");
-                    if (!images) picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    picker.setType("*/*");
+                    picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
                         "application/octet-stream", "application/zip", "application/x-zip-compressed",
                         "application/vnd.ant.fit", "application/xml", "text/xml", "*/*"});
                     startActivityForResult(picker, FILE_CHOOSER_REQUEST);
@@ -474,20 +466,27 @@ public final class WebViewLauncherActivity extends Activity {
                 catch (Exception e) { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
                 return true;
             }
-            @Override public void onPageFinished(WebView view, String url) {
-                // The web login gate is optional: never leave a full-screen splash
-                // covering a successfully loaded site when its markup changes.
-                if (url != null && url.startsWith(HOME)) {
-                    handler.postDelayed(() -> {
-                        if (web != null && splash != null && splash.getVisibility() == View.VISIBLE) {
-                            dismissSplash();
-                        }
-                    }, 1200);
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (!startupComplete && !startupFailed && url != null && url.startsWith(HOME)) {
+                    startupGeneration++; startupAttempts++; splashChecks = 0;
+                    handler.removeCallbacks(startupRetry);
+                    // A request which never completes also needs a bounded recovery.
+                    handler.postDelayed(startupRetry, 35000L);
                 }
-                if (url != null && url.startsWith(HOME)) { checkAppReady(); deliverCalendarResult(); }
+            }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (url != null && url.startsWith(HOME)) {
+                    checkAppReady(); deliverCalendarResult();
+                }
+            }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse response) {
+                if (req.isForMainFrame() && !startupComplete) retryStartup();
             }
             @Override public void onReceivedError(WebView view, android.webkit.WebResourceRequest req, android.webkit.WebResourceError err) {
-                if (req.isForMainFrame()) showError("Impossibile caricare Runner Pulse. Controlla la connessione e riapri l'app.");
+                if (req.isForMainFrame()) {
+                    if (!startupComplete) retryStartup();
+                    else showError("Impossibile caricare Runner Pulse. Controlla la connessione e riapri l'app.");
+                }
             }
         });
         // Production: open Runner Pulse directly, without diagnostic pages.
@@ -511,14 +510,8 @@ public final class WebViewLauncherActivity extends Activity {
         if (requestCode != FILE_CHOOSER_REQUEST) return;
         ValueCallback<Uri[]> callback = fileChooserCallback;
         fileChooserCallback = null;
-        if (callback == null) { clearMedalCamera(true); return; }
+        if (callback == null) return;
         Uri[] uris = null;
-        if (medalCameraUri != null) {
-            if (resultCode == RESULT_OK && medalCameraFile != null && medalCameraFile.length() > 0) uris = new Uri[]{medalCameraUri};
-            clearMedalCamera(uris == null);
-            callback.onReceiveValue(uris);
-            return;
-        }
         if (resultCode == RESULT_OK && data != null) {
             if (data.getClipData() != null) {
                 int count = data.getClipData().getItemCount();
@@ -692,11 +685,16 @@ public final class WebViewLauncherActivity extends Activity {
         web.post(()->web.evaluateJavascript(js,null));
     }
     private void checkAppReady() {
-        if (web == null || splash == null || splash.getVisibility() != View.VISIBLE) return;
-        web.evaluateJavascript("Boolean(document.getElementById('rp-login-gate'))", value -> {
-            if ("true".equals(value)) { dismissSplash(); return; }
-            if (++splashChecks < 150) handler.postDelayed(this::checkAppReady, 800);
-            else showError("Runner Pulse impiega troppo tempo a caricarsi. Riapri l'app.");
+        if (web == null || startupComplete || startupFailed || splash == null) return;
+        final int generation = startupGeneration;
+        // The Render cold-start page can return HTTP 200: only real app DOM counts.
+        web.evaluateJavascript("Boolean(document.getElementById('home') && document.getElementById('rp-login-gate'))", ready -> {
+            if (generation != startupGeneration || startupComplete || startupFailed || web == null) return;
+            if ("true".equals(ready)) {
+                startupComplete = true; handler.removeCallbacks(startupRetry); dismissSplash(); return;
+            }
+            if (++splashChecks < 12) handler.postDelayed(() -> { if (generation == startupGeneration) checkAppReady(); }, 1000L);
+            else retryStartup();
         });
     }
     private void showError(String message) { dismissSplash(); progress.setVisibility(View.GONE); error.setText(message); error.setVisibility(View.VISIBLE); }
@@ -717,5 +715,5 @@ public final class WebViewLauncherActivity extends Activity {
             finish();
         }
     }
-    @Override protected void onDestroy() { if (appUpdateCheck != null) appUpdateCheck.destroy(); clearMedalCamera(true); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
