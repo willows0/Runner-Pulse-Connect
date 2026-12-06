@@ -84,6 +84,7 @@ public final class WebViewLauncherActivity extends Activity {
     private int startupGeneration;
     private boolean startupComplete;
     private boolean startupFailed;
+    private boolean startupVisualPending;
     private final Runnable startupRetry = () -> {
         if (web != null && !startupComplete && !startupFailed) {
             if (startupAttempts >= 8) startupFailure(); else web.loadUrl(HOME);
@@ -97,7 +98,10 @@ public final class WebViewLauncherActivity extends Activity {
     }
     private void startupFailure() {
         startupFailed = true;
+        startupGeneration++; // Invalidate pending readiness callbacks before a manual retry.
+        startupVisualPending = false;
         handler.removeCallbacks(startupRetry);
+        if (web != null) web.stopLoading();
         // Keep the native overlay opaque, even when Render is returning an error page.
         progress.setVisibility(View.GONE);
         error.setText("Runner Pulse non è ancora disponibile. Tocca qui per riprovare.");
@@ -468,7 +472,7 @@ public final class WebViewLauncherActivity extends Activity {
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 if (!startupComplete && !startupFailed && url != null && url.startsWith(HOME)) {
-                    startupGeneration++; startupAttempts++; splashChecks = 0;
+                    startupGeneration++; startupAttempts++; splashChecks = 0; startupVisualPending = false;
                     handler.removeCallbacks(startupRetry);
                     // A request which never completes also needs a bounded recovery.
                     handler.postDelayed(startupRetry, 35000L);
@@ -685,13 +689,24 @@ public final class WebViewLauncherActivity extends Activity {
         web.post(()->web.evaluateJavascript(js,null));
     }
     private void checkAppReady() {
-        if (web == null || startupComplete || startupFailed || splash == null) return;
+        if (web == null || startupComplete || startupFailed || startupVisualPending || splash == null) return;
         final int generation = startupGeneration;
         // The Render cold-start page can return HTTP 200: only real app DOM counts.
         web.evaluateJavascript("Boolean(document.getElementById('home') && document.getElementById('rp-login-gate'))", ready -> {
-            if (generation != startupGeneration || startupComplete || startupFailed || web == null) return;
+            if (generation != startupGeneration || startupComplete || startupFailed || startupVisualPending || web == null) return;
             if ("true".equals(ready)) {
-                startupComplete = true; handler.removeCallbacks(startupRetry); dismissSplash(); return;
+                // Wait for the real app DOM to be ready to draw, not just for HTTP 200.
+                startupVisualPending = true;
+                web.postVisualStateCallback(generation, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) {
+                        if (web == null || generation != startupGeneration || startupComplete || startupFailed) return;
+                        startupVisualPending = false;
+                        startupComplete = true;
+                        handler.removeCallbacks(startupRetry);
+                        dismissSplash();
+                    }
+                });
+                return;
             }
             if (++splashChecks < 12) handler.postDelayed(() -> { if (generation == startupGeneration) checkAppReady(); }, 1000L);
             else retryStartup();
