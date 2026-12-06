@@ -48,9 +48,27 @@ jobs:
           awk -F'digest: ' '/certificate SHA-256 digest:/ {print $2; exit}' "$RUNNER_TEMP/firma-apk.txt" > "$RUNNER_TEMP/sha256.txt"
           grep -Eq '^[[:xdigit:]]{64}$' "$RUNNER_TEMP/sha256.txt" || { echo 'Impronta SHA-256 non trovata'; exit 1; }
 
+      - name: Controlla versione effettiva dell'APK firmato
+        id: apk-version
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          expected_code=$(awk '$1 == "versionCode" {print $2; exit}' app/build.gradle)
+          expected_name=$(awk '$1 == "versionName" {print $2; exit}' app/build.gradle | tr -d "'\"")
+          test -n "$expected_name"
+          [[ "$expected_code" =~ ^[0-9]+$ ]]
+          badging=$("$BUILD_TOOLS/aapt" dump badging app/build/outputs/apk/release/app-release.apk)
+          package_line=$(printf '%s\n' "$badging" | sed -n '/^package: /p')
+          [[ "$package_line" == *"name='com.runnerpulse.connect'"* ]]
+          [[ "$package_line" == *"versionCode='$expected_code'"* ]]
+          [[ "$package_line" == *"versionName='$expected_name'"* ]]
+          echo "version_name=$expected_name" >> "$GITHUB_OUTPUT"
+          echo "version_code=$expected_code" >> "$GITHUB_OUTPUT"
+          printf 'APK verificato: %s (codice %s)\n' "$expected_name" "$expected_code"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: Runner-Pulse-APK-Firmato-e-SHA256
+          name: Runner-Pulse-APK-Firmato-${{ steps.apk-version.outputs.version_name }}-code${{ steps.apk-version.outputs.version_code }}
           path: |
             app/build/outputs/apk/release/app-release.apk
             ${{ runner.temp }}/sha256.txt
