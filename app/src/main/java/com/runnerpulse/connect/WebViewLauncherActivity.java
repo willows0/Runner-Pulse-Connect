@@ -520,6 +520,23 @@ public final class WebViewLauncherActivity extends Activity {
                 });
             }
         }, "RunnerPulseHealthNative");
+        // Origin-scoped channel: GPS commands and raw coordinates only in the trusted main frame.
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            androidx.webkit.WebViewCompat.addWebMessageListener(web,"RunnerPulseGpsNative",
+                java.util.Collections.singleton("https://runner-pulse-web.onrender.com"),
+                (view,message,sourceOrigin,isMainFrame,reply)-> {
+                    if(!isMainFrame || !("https".equals(sourceOrigin.getScheme())&&"runner-pulse-web.onrender.com".equals(sourceOrigin.getHost())&&(sourceOrigin.getPort()==-1||sourceOrigin.getPort()==443)) || !coachOrigin())return;
+                    String action="",requestId="";
+                    try {
+                        String raw=message.getData();if(raw==null||raw.length()>1024)return;
+                        JSONObject q=new JSONObject(raw);action=q.optString("action");requestId=q.optString("requestId");
+                        if(!requestId.matches("[0-9-]{1,64}")||!java.util.Arrays.asList("owner","snapshot","start","pause","finish","saved","discard").contains(action))return;
+                        JSONObject result=PhoneGpsService.command(this,q.optString("owner"),action,q.optString("sport"),q.optString("id"),coachForeground);
+                        reply.postMessage(new JSONObject().put("requestId",requestId).put("data",result).toString());
+                    }catch(Exception e){try{reply.postMessage(new JSONObject().put("requestId",requestId).put("error",e instanceof IllegalArgumentException||e instanceof IllegalStateException?e.getMessage():"GPS non disponibile.").toString());}catch(Exception ignored){}}
+                });
+        }
+
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback callback) {
                 if(!weatherOrigin(origin)||!coachOrigin()){callback.invoke(origin,false,false);return;}
