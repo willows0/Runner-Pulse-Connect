@@ -74,6 +74,25 @@ public final class WebViewLauncherActivity extends Activity {
     private boolean coachForeground;
     private boolean refreshTtsOnResume;
     private static final int WEATHER_LOCATION_REQUEST=8025;
+    private static final int PHONE_GPS_REQUEST=8026;
+    private String phoneGpsPermissionId;
+    private boolean phoneGpsPrecise(){return ContextCompat.checkSelfPermission(this,android.Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
+    private void emitPhoneGpsPermission(String id,boolean allowed){
+        if(id==null||web==null||web.getUrl()==null||!web.getUrl().startsWith(HOME)||isFinishing()||isDestroyed())return;
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('runnerpulse:phone-gps-permission',{detail:{id:"+org.json.JSONObject.quote(id)+",allowed:"+allowed+"}}));",null);
+    }
+    private void preparePhoneGps(String id){
+        if(!coachOrigin())return;
+        if(phoneGpsPrecise()){emitPhoneGpsPermission(id,true);return;}
+        if(phoneGpsPermissionId!=null){emitPhoneGpsPermission(id,false);return;}
+        phoneGpsPermissionId=id;
+        try{ActivityCompat.requestPermissions(this,new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},PHONE_GPS_REQUEST);}
+        catch(Exception e){phoneGpsPermissionId=null;emitPhoneGpsPermission(id,false);}
+    }
+    private void keepGpsScreen(boolean enabled){
+        if(enabled&&coachOrigin()&&phoneGpsPrecise())getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
     private android.webkit.GeolocationPermissions.Callback weatherLocationCallback;
     private String weatherLocationOrigin;
     private boolean weatherOrigin(String origin) { return "https://runner-pulse-web.onrender.com".equals(origin) || HOME.equals(origin); }
@@ -116,7 +135,10 @@ public final class WebViewLauncherActivity extends Activity {
             configureCoachSpeech();
             coachSpeechId=id;String rest=text.trim();int part=0;int max=Math.min(1800,android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
             while (!rest.isEmpty()) {
-                int cut=Math.min(max,rest.length());if (cut<rest.length()) { int space=rest.lastIndexOf(' ',cut);if (space>cut/2) cut=space; }
+                int cut=Math.min(max,rest.length());if (cut<rest.length()) {
+                    int sentence=-1;for(int i=cut-1;i>=cut/3;i--){char ch=rest.charAt(i);if((ch=='.'||ch=='!'||ch=='?'||ch==';')&&Character.isWhitespace(rest.charAt(i+1))){sentence=i+1;break;}}
+                    int space=rest.lastIndexOf(' ',cut);if(sentence>0)cut=sentence;else if(space>cut/2)cut=space;
+                }
                 String chunk=rest.substring(0,cut);rest=rest.substring(cut).trim();String utterance=id+":"+(rest.isEmpty()?"last":Integer.toString(part));
                 int code=coachTts.speak(chunk,part++==0?android.speech.tts.TextToSpeech.QUEUE_FLUSH:android.speech.tts.TextToSpeech.QUEUE_ADD,speechParams(),utterance);
                 if(code!=android.speech.tts.TextToSpeech.SUCCESS){stopCoachTts();coachSpeechResult(id,true);return;}
@@ -136,7 +158,7 @@ public final class WebViewLauncherActivity extends Activity {
     }
     private void configureCoachSpeech(){
         coachTts.setPitch(1.0f); // preserve the speaker's natural timbre
-        coachTts.setSpeechRate(0.96f);
+        coachTts.setSpeechRate(0.93f);
         coachTts.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
     }
     private Bundle speechParams(){Bundle b=new Bundle();b.putFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME,1f);return b;}
@@ -309,6 +331,7 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if(requestCode==PHONE_GPS_REQUEST){String id=phoneGpsPermissionId;phoneGpsPermissionId=null;emitPhoneGpsPermission(id,phoneGpsPrecise());return;}
         if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME) && !isFinishing());return;}
         if (requestCode != PUSH_PERMISSION_REQUEST || !pushPermissionPending) return;
         pushPermissionPending = false;
@@ -408,6 +431,11 @@ public final class WebViewLauncherActivity extends Activity {
                 runOnUiThread(() -> speakCoachLocal(text,requestId));
             }
             // New capability marker: older clients may still require manual selection.
+            @JavascriptInterface public void preparePhoneGps(String id){
+                if(id==null||!id.matches("[0-9-]{1,64}"))return;
+                runOnUiThread(() -> WebViewLauncherActivity.this.preparePhoneGps(id));
+            }
+            @JavascriptInterface public void setPhoneGpsScreen(boolean enabled){runOnUiThread(() -> keepGpsScreen(enabled));}
             @JavascriptInterface public void speakCoachFixed(String text,String requestId) {
                 if(text==null || text.length()>12000 || requestId==null || !requestId.matches("[A-Za-z0-9-]{1,80}"))return;
                 runOnUiThread(() -> speakCoachLocal(text,requestId));
@@ -577,6 +605,7 @@ public final class WebViewLauncherActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                keepGpsScreen(false);
                 stopCoachTts();
                 if (!startupComplete && !startupFailed && url != null && url.startsWith(HOME)) {
                     startupGeneration++; startupAttempts++; splashChecks = 0; startupVisualPending = false;
@@ -647,6 +676,8 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override protected void onPause() {
         coachForeground=false;
+        keepGpsScreen(false);
+        if(web!=null&&web.getUrl()!=null&&web.getUrl().startsWith(HOME))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:phone-gps-background'));",null);
         stopCoachTts();
         // Mark only pauses caused while a Health Connect request is active.
         if (healthQueue.current() != null) healthActivityInBackground = true;
