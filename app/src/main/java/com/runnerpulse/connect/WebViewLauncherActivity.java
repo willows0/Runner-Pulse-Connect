@@ -68,6 +68,55 @@ public final class WebViewLauncherActivity extends Activity {
         }
     }
 
+    // Read aloud with an installed Italian voice only. Never select a network voice.
+    private android.speech.tts.TextToSpeech coachTts;
+    private boolean coachTtsReady;
+    private String coachSpeechId;
+    private long lastCoachSpeech = -2000;
+    private boolean coachOrigin() { return web != null && web.getUrl() != null && web.getUrl().startsWith(HOME) && !isFinishing() && !isDestroyed() && hasWindowFocus(); }
+    private void stopCoachTts() {
+        coachSpeechId = null;
+        if (coachTts != null) try { coachTts.stop(); } catch (Exception ignored) { }
+    }
+    private void coachSpeechResult(String id, boolean error) {
+        if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+        String detail = "{\"id\":" + org.json.JSONObject.quote(id) + ",\"error\":" + error + "}";
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('runnerpulse:native-coach-speech',{detail:"+detail+"}));", null);
+    }
+    private void initCoachTts() {
+        coachTts = new android.speech.tts.TextToSpeech(this, status -> handler.post(() -> {
+            if (isDestroyed() || coachTts == null) return;
+            coachTtsReady = status == android.speech.tts.TextToSpeech.SUCCESS;
+            if (!coachTtsReady) return;
+            coachTts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                @Override public void onStart(String utteranceId) { }
+                @Override public void onDone(String utteranceId) { handler.post(() -> { if (coachSpeechId != null && (coachSpeechId+":last").equals(utteranceId)) { String id=coachSpeechId;coachSpeechId=null;coachSpeechResult(id,false); } }); }
+                @Override public void onError(String utteranceId) { handler.post(() -> { if (coachSpeechId != null && utteranceId != null && utteranceId.startsWith(coachSpeechId+":")) { String id=coachSpeechId;stopCoachTts();coachSpeechResult(id,true); } }); }
+            });
+        }));
+    }
+    private void speakCoachLocal(String text, String id) {
+        if (!coachOrigin()) { coachSpeechResult(id,true);return; }
+        if (SystemClock.elapsedRealtime()-lastCoachSpeech<300) { coachSpeechResult(id,true);return; }
+        lastCoachSpeech=SystemClock.elapsedRealtime();stopCoachTts();
+        if (!coachTtsReady || coachTts == null) { coachSpeechResult(id,true);return; }
+        try {
+            java.util.Set<android.speech.tts.Voice> voices=coachTts.getVoices();
+            android.speech.tts.Voice local=null;
+            if (voices != null) for (android.speech.tts.Voice v:voices) {
+                if (v!=null && v.getLocale()!=null && "it".equals(v.getLocale().getLanguage()) && !v.isNetworkConnectionRequired() && (v.getFeatures()==null || !v.getFeatures().contains(android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) { local=v;break; }
+            }
+            if (local==null || coachTts.setVoice(local)!=android.speech.tts.TextToSpeech.SUCCESS) { coachSpeechResult(id,true);return; }
+            coachSpeechId=id;String rest=text.trim();int part=0;int max=Math.min(1800,android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
+            while (!rest.isEmpty()) {
+                int cut=Math.min(max,rest.length());if (cut<rest.length()) { int space=rest.lastIndexOf(' ',cut);if (space>cut/2) cut=space; }
+                String chunk=rest.substring(0,cut);rest=rest.substring(cut).trim();String utterance=id+":"+(rest.isEmpty()?"last":Integer.toString(part));
+                int code=coachTts.speak(chunk,part++==0?android.speech.tts.TextToSpeech.QUEUE_FLUSH:android.speech.tts.TextToSpeech.QUEUE_ADD,null,utterance);
+                if(code!=android.speech.tts.TextToSpeech.SUCCESS){stopCoachTts();coachSpeechResult(id,true);return;}
+            }
+        } catch(Exception failure) { stopCoachTts();coachSpeechResult(id,true); }
+    }
+
     private static final int FILE_CHOOSER_REQUEST = 8021;
     private static final int SPEECH_INPUT_REQUEST = 8023;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -239,6 +288,7 @@ public final class WebViewLauncherActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        initCoachTts();
         appUpdateCheck = new AppUpdateCheck(this, () -> splash == null && healthQueue.current() == null);
         if (state != null) {pendingState=state.getString("mobileLoginState");pendingCalendarResult=state.getString("calendarResult");}
         // Explicit insets: Android 15 enforces edge-to-edge even for target SDK 35.
@@ -317,6 +367,13 @@ public final class WebViewLauncherActivity extends Activity {
                 });
             }
 
+            @JavascriptInterface public void speakCoach(String text,String requestId) {
+                if(text==null || text.trim().isEmpty() || text.length()>12000 || requestId==null || !requestId.matches("[0-9-]{1,64}"))return;
+                runOnUiThread(() -> speakCoachLocal(text,requestId));
+            }
+            @JavascriptInterface public void stopCoachSpeech() {
+                runOnUiThread(() -> { if (web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME)) stopCoachTts(); });
+            }
             @JavascriptInterface public void requestSpeechInput() {
                 runOnUiThread(() -> {
                     // Consentito soltanto al sito Runner Pulse caricato via HTTPS.
@@ -471,6 +528,7 @@ public final class WebViewLauncherActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                stopCoachTts();
                 if (!startupComplete && !startupFailed && url != null && url.startsWith(HOME)) {
                     startupGeneration++; startupAttempts++; splashChecks = 0; startupVisualPending = false;
                     handler.removeCallbacks(startupRetry);
@@ -539,6 +597,7 @@ public final class WebViewLauncherActivity extends Activity {
         receiveNotificationTap(intent);
     }
     @Override protected void onPause() {
+        stopCoachTts();
         // Mark only pauses caused while a Health Connect request is active.
         if (healthQueue.current() != null) healthActivityInBackground = true;
         if (appUpdateCheck != null) appUpdateCheck.pause();
@@ -730,5 +789,5 @@ public final class WebViewLauncherActivity extends Activity {
             finish();
         }
     }
-    @Override protected void onDestroy() { if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
