@@ -302,6 +302,57 @@ public final class WebViewLauncherActivity extends Activity {
             + (cancelled ? "true" : "false") + "}}));";
         web.post(() -> web.evaluateJavascript(js, null));
     }
+    // V4.5: explicit foreground-only, one recognition turn at a time.
+    private static final int COACH_MIC_REQUEST=8027;
+    private android.speech.SpeechRecognizer conversationRecognizer;
+    private String conversationRequest;
+    private void stopConversationRecognition(){
+        conversationRequest=null;
+        android.speech.SpeechRecognizer r=conversationRecognizer;conversationRecognizer=null;
+        if(r!=null){try{r.cancel();}catch(Exception ignored){}try{r.destroy();}catch(Exception ignored){}}
+    }
+    private void conversationResult(String id,String text,String error){
+        if(!coachOrigin())return;
+        String detail="{\"id\":"+JSONObject.quote(id)+",\"text\":"+JSONObject.quote(text==null?"":text)+",\"error\":"+JSONObject.quote(error==null?"":error)+"}";
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('runnerpulse:conversation-result',{detail:"+detail+"}));",null);
+    }
+    private void startConversationRecognition(String id){
+        if(!coachOrigin())return;
+        if(ContextCompat.checkSelfPermission(this,android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+            conversationResult(id,"","Autorizza il microfono, poi riattiva la conversazione.");
+            try{ActivityCompat.requestPermissions(this,new String[]{android.Manifest.permission.RECORD_AUDIO},COACH_MIC_REQUEST);}catch(Exception ignored){}return;
+        }
+        stopConversationRecognition();stopCoachTts();
+        try{
+            if(!android.speech.SpeechRecognizer.isRecognitionAvailable(this)){conversationResult(id,"","Riconoscimento vocale non disponibile.");return;}
+            final android.speech.SpeechRecognizer r=android.speech.SpeechRecognizer.createSpeechRecognizer(this);
+            conversationRecognizer=r;conversationRequest=id;
+            r.setRecognitionListener(new android.speech.RecognitionListener(){
+                private boolean valid(){return conversationRecognizer==r&&id.equals(conversationRequest)&&coachOrigin();}
+                @Override public void onReadyForSpeech(Bundle p){}
+                @Override public void onBeginningOfSpeech(){}
+                @Override public void onRmsChanged(float rms){}
+                @Override public void onBufferReceived(byte[] buffer){}
+                @Override public void onEndOfSpeech(){}
+                @Override public void onPartialResults(Bundle p){}
+                @Override public void onEvent(int type,Bundle p){}
+                @Override public void onError(int error){if(!valid())return;stopConversationRecognition();conversationResult(id,"","Nessun messaggio riconosciuto o microfono non disponibile.");}
+                @Override public void onResults(Bundle result){if(!valid())return;ArrayList<String> values=result.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);String text=values==null||values.isEmpty()?"":values.get(0);stopConversationRecognition();conversationResult(id,text,"");}
+            });
+            Intent intent=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE,"it-IT");intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1);
+            r.startListening(intent);
+        }catch(Exception e){stopConversationRecognition();conversationResult(id,"","Riconoscimento vocale non disponibile.");}
+    }
+    private static final int EXPORT_RP_REQUEST=8028;
+    private String pendingExportText;
+    private void exportRunnerPulseFile(String name,String text){
+        if(!coachOrigin()||pendingExportText!=null||text==null||text.length()>2000000||name==null||!name.matches("runner-pulse-(percorso[.]gpx|[0-9]{4}-[0-9]{2}[.]txt)"))return;
+        pendingExportText=text;
+        try{Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(name.endsWith(".gpx")?"application/gpx+xml":"text/plain");intent.putExtra(Intent.EXTRA_TITLE,name);startActivityForResult(intent,EXPORT_RP_REQUEST);}
+        catch(Exception e){pendingExportText=null;android.widget.Toast.makeText(this,"Esportazione non disponibile",android.widget.Toast.LENGTH_SHORT).show();}
+    }
     private void startSpeechInput() {
         try {
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
@@ -331,6 +382,7 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if(requestCode==COACH_MIC_REQUEST)return;
         if(requestCode==PHONE_GPS_REQUEST){String id=phoneGpsPermissionId;phoneGpsPermissionId=null;emitPhoneGpsPermission(id,phoneGpsPrecise());return;}
         if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME) && !isFinishing());return;}
         if (requestCode != PUSH_PERMISSION_REQUEST || !pushPermissionPending) return;
@@ -444,6 +496,12 @@ public final class WebViewLauncherActivity extends Activity {
                 runOnUiThread(() -> { if (web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME)) stopCoachTts(); });
             }
             @JavascriptInterface public void openCoachVoiceSettings(){runOnUiThread(() -> openVoiceSettings());}
+            @JavascriptInterface public void startCoachConversation(String id){
+                if(id==null||!id.matches("[0-9-]{1,64}"))return;
+                runOnUiThread(() -> startConversationRecognition(id));
+            }
+            @JavascriptInterface public void stopCoachConversation(){runOnUiThread(() -> stopConversationRecognition());}
+            @JavascriptInterface public void exportRunnerPulseFile(String name,String text){runOnUiThread(() -> WebViewLauncherActivity.this.exportRunnerPulseFile(name,text));}
             @JavascriptInterface public void requestSpeechInput() {
                 runOnUiThread(() -> {
                     // Consentito soltanto al sito Runner Pulse caricato via HTTPS.
@@ -623,7 +681,7 @@ public final class WebViewLauncherActivity extends Activity {
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 keepGpsScreen(false);
-                stopCoachTts();
+                stopConversationRecognition();stopCoachTts();
                 if (!startupComplete && !startupFailed && url != null && url.startsWith(HOME)) {
                     startupGeneration++; startupAttempts++; splashChecks = 0; startupVisualPending = false;
                     handler.removeCallbacks(startupRetry);
@@ -651,6 +709,13 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if(requestCode==EXPORT_RP_REQUEST){
+            String content=pendingExportText;pendingExportText=null;
+            if(resultCode==RESULT_OK&&data!=null&&data.getData()!=null&&content!=null){
+                try(java.io.OutputStream stream=getContentResolver().openOutputStream(data.getData(),"w")){if(stream==null)throw new java.io.IOException();stream.write(content.getBytes(StandardCharsets.UTF_8));android.widget.Toast.makeText(this,"File salvato",android.widget.Toast.LENGTH_SHORT).show();}
+                catch(Exception e){android.widget.Toast.makeText(this,"Salvataggio non riuscito",android.widget.Toast.LENGTH_SHORT).show();}
+            }return;
+        }
         if (requestCode == SPEECH_INPUT_REQUEST) {
             if (resultCode == RESULT_OK && data != null) {
                 ArrayList<String> candidates = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
@@ -693,6 +758,8 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override protected void onPause() {
         coachForeground=false;
+        stopConversationRecognition();
+        if(web!=null&&web.getUrl()!=null&&web.getUrl().startsWith(HOME))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:conversation-stopped'));",null);
         keepGpsScreen(false);
         if(web!=null&&web.getUrl()!=null&&web.getUrl().startsWith(HOME))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:phone-gps-background'));",null);
         stopCoachTts();
@@ -889,5 +956,5 @@ public final class WebViewLauncherActivity extends Activity {
             finish();
         }
     }
-    @Override protected void onDestroy() { finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
