@@ -71,9 +71,16 @@ public final class WebViewLauncherActivity extends Activity {
     // Read aloud with an installed Italian voice only. Never select a network voice.
     private android.speech.tts.TextToSpeech coachTts;
     private boolean coachTtsReady;
+    private boolean coachForeground;
+    private boolean refreshTtsOnResume;
+    private static final int WEATHER_LOCATION_REQUEST=8025;
+    private android.webkit.GeolocationPermissions.Callback weatherLocationCallback;
+    private String weatherLocationOrigin;
+    private boolean weatherOrigin(String origin) { return "https://runner-pulse-web.onrender.com".equals(origin) || HOME.equals(origin); }
+    private void finishWeatherLocation(boolean allowed) { if(weatherLocationCallback!=null){weatherLocationCallback.invoke(weatherLocationOrigin,allowed,false);weatherLocationCallback=null;weatherLocationOrigin=null;} }
     private String coachSpeechId;
     private long lastCoachSpeech = -2000;
-    private boolean coachOrigin() { return web != null && web.getUrl() != null && web.getUrl().startsWith(HOME) && !isFinishing() && !isDestroyed() && hasWindowFocus(); }
+    private boolean coachOrigin() { return web != null && web.getUrl() != null && web.getUrl().startsWith(HOME) && !isFinishing() && !isDestroyed() && coachForeground; }
     private void stopCoachTts() {
         coachSpeechId = null;
         if (coachTts != null) try { coachTts.stop(); } catch (Exception ignored) { }
@@ -106,17 +113,31 @@ public final class WebViewLauncherActivity extends Activity {
             if (voices != null) for (android.speech.tts.Voice v:voices) {
                 if (v!=null && v.getLocale()!=null && "it".equals(v.getLocale().getLanguage()) && !v.isNetworkConnectionRequired() && (v.getFeatures()==null || !v.getFeatures().contains(android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) { local=v;break; }
             }
-            if (local==null || coachTts.setVoice(local)!=android.speech.tts.TextToSpeech.SUCCESS) { coachSpeechResult(id,true);return; }
+            if (local != null) {
+                if (coachTts.setVoice(local)!=android.speech.tts.TextToSpeech.SUCCESS) { coachSpeechResult(id,true);return; }
+            } else {
+                int availability=coachTts.setLanguage(java.util.Locale.ITALY);
+                android.speech.tts.Voice selected=coachTts.getVoice();
+                if(availability<0 || selected==null || selected.getLocale()==null || !"it".equals(selected.getLocale().getLanguage()) || selected.isNetworkConnectionRequired() || (selected.getFeatures()!=null && selected.getFeatures().contains(android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) {coachSpeechResult(id,true);return;}
+            }
+            coachTts.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
             coachSpeechId=id;String rest=text.trim();int part=0;int max=Math.min(1800,android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
             while (!rest.isEmpty()) {
                 int cut=Math.min(max,rest.length());if (cut<rest.length()) { int space=rest.lastIndexOf(' ',cut);if (space>cut/2) cut=space; }
                 String chunk=rest.substring(0,cut);rest=rest.substring(cut).trim();String utterance=id+":"+(rest.isEmpty()?"last":Integer.toString(part));
-                int code=coachTts.speak(chunk,part++==0?android.speech.tts.TextToSpeech.QUEUE_FLUSH:android.speech.tts.TextToSpeech.QUEUE_ADD,null,utterance);
+                int code=coachTts.speak(chunk,part++==0?android.speech.tts.TextToSpeech.QUEUE_FLUSH:android.speech.tts.TextToSpeech.QUEUE_ADD,speechParams(),utterance);
                 if(code!=android.speech.tts.TextToSpeech.SUCCESS){stopCoachTts();coachSpeechResult(id,true);return;}
             }
         } catch(Exception failure) { stopCoachTts();coachSpeechResult(id,true); }
     }
 
+    private Bundle speechParams(){Bundle b=new Bundle();b.putFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME,1f);return b;}
+    private void openVoiceSettings(){
+        if(!coachOrigin())return;
+        refreshTtsOnResume=true;
+        try{startActivity(new Intent(android.speech.tts.TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));}
+        catch(Exception ignored){try{startActivity(new Intent("com.android.settings.TTS_SETTINGS"));}catch(Exception ignored2){startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));}}
+    }
     private static final int FILE_CHOOSER_REQUEST = 8021;
     private static final int SPEECH_INPUT_REQUEST = 8023;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -280,6 +301,7 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME) && !isFinishing());return;}
         if (requestCode != PUSH_PERMISSION_REQUEST || !pushPermissionPending) return;
         pushPermissionPending = false;
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) obtainPushToken(false);
@@ -289,6 +311,7 @@ public final class WebViewLauncherActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         initCoachTts();
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         appUpdateCheck = new AppUpdateCheck(this, () -> splash == null && healthQueue.current() == null);
         if (state != null) {pendingState=state.getString("mobileLoginState");pendingCalendarResult=state.getString("calendarResult");}
         // Explicit insets: Android 15 enforces edge-to-edge even for target SDK 35.
@@ -328,8 +351,8 @@ public final class WebViewLauncherActivity extends Activity {
         TextView splashMessage = new TextView(this);
         splashMessage.setText("Caricamento…");
         splashMessage.setTextSize(16); splashMessage.setTextColor(Color.WHITE); splashMessage.setGravity(android.view.Gravity.CENTER);
-        FrameLayout.LayoutParams messageParams = new FrameLayout.LayoutParams(-1, 48, android.view.Gravity.CENTER);
-        messageParams.topMargin = 180; splash.addView(splashMessage, messageParams);
+        FrameLayout.LayoutParams messageParams = new FrameLayout.LayoutParams(-1, -2, android.view.Gravity.CENTER);
+        messageParams.topMargin = Math.round(100 * getResources().getDisplayMetrics().density); splash.addView(splashMessage, messageParams);
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-1, 12, android.view.Gravity.CENTER);
         p.leftMargin=70; p.rightMargin=70; p.topMargin=80;
         splash.addView(progress, p);
@@ -344,6 +367,7 @@ public final class WebViewLauncherActivity extends Activity {
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setGeolocationEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setAllowFileAccess(false);
@@ -374,6 +398,7 @@ public final class WebViewLauncherActivity extends Activity {
             @JavascriptInterface public void stopCoachSpeech() {
                 runOnUiThread(() -> { if (web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME)) stopCoachTts(); });
             }
+            @JavascriptInterface public void openCoachVoiceSettings(){runOnUiThread(() -> openVoiceSettings());}
             @JavascriptInterface public void requestSpeechInput() {
                 runOnUiThread(() -> {
                     // Consentito soltanto al sito Runner Pulse caricato via HTTPS.
@@ -451,6 +476,13 @@ public final class WebViewLauncherActivity extends Activity {
             }
         }, "RunnerPulseHealthNative");
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback callback) {
+                if(!weatherOrigin(origin)||!coachOrigin()){callback.invoke(origin,false,false);return;}
+                if(ContextCompat.checkSelfPermission(WebViewLauncherActivity.this,android.Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED){callback.invoke(origin,true,false);return;}
+                finishWeatherLocation(false);weatherLocationOrigin=origin;weatherLocationCallback=callback;
+                ActivityCompat.requestPermissions(WebViewLauncherActivity.this,new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION},WEATHER_LOCATION_REQUEST);
+            }
+            @Override public void onGeolocationPermissionsHidePrompt(){finishWeatherLocation(false);}
             @Override public boolean onShowFileChooser(WebView view,
                     ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
@@ -597,6 +629,7 @@ public final class WebViewLauncherActivity extends Activity {
         receiveNotificationTap(intent);
     }
     @Override protected void onPause() {
+        coachForeground=false;
         stopCoachTts();
         // Mark only pauses caused while a Health Connect request is active.
         if (healthQueue.current() != null) healthActivityInBackground = true;
@@ -606,6 +639,8 @@ public final class WebViewLauncherActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        coachForeground=true;
+        if(refreshTtsOnResume){refreshTtsOnResume=false;coachTtsReady=false;if(coachTts!=null)coachTts.shutdown();initCoachTts();}
         if (appUpdateCheck != null) appUpdateCheck.resume();
         receiveLoginCallback(getIntent());
         receiveCalendarCallback(getIntent());
@@ -789,5 +824,5 @@ public final class WebViewLauncherActivity extends Activity {
             finish();
         }
     }
-    @Override protected void onDestroy() { stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
