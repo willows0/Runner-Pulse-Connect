@@ -109,9 +109,15 @@ public final class WebViewLauncherActivity extends Activity {
         if (!coachTtsReady || coachTts == null) { coachSpeechResult(id,true);return; }
         try {
             java.util.Set<android.speech.tts.Voice> voices=coachTts.getVoices();
-            android.speech.tts.Voice local=null;
+            android.speech.tts.Voice local=null;int bestVoiceRank=Integer.MIN_VALUE;
+            android.speech.tts.Voice currentVoice=coachTts.getVoice();
             if (voices != null) for (android.speech.tts.Voice v:voices) {
-                if (v!=null && v.getLocale()!=null && "it".equals(v.getLocale().getLanguage()) && !v.isNetworkConnectionRequired() && (v.getFeatures()==null || !v.getFeatures().contains(android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) { local=v;break; }
+                if (v!=null && v.getLocale()!=null && "it".equals(v.getLocale().getLanguage()) && !v.isNetworkConnectionRequired() && (v.getFeatures()==null || !v.getFeatures().contains(android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) {
+                    String name=v.getName()==null?"":v.getName().toLowerCase(java.util.Locale.ROOT).replace('-', ' ').replace('_', ' ');
+                    // Voice names may contain gender hints; Android has no gender metadata.
+                    int rank=(name.matches(".*\\b(male|maschile|luca|diego|paolo|giorgio|marco|giovanni|alessandro|roberto|cosimo)\\b.*")?10000:0)+(v.equals(currentVoice)?500:0)+v.getQuality();
+                    if(rank>bestVoiceRank){local=v;bestVoiceRank=rank;}
+                }
             }
             if (local != null) {
                 if (coachTts.setVoice(local)!=android.speech.tts.TextToSpeech.SUCCESS) { coachSpeechResult(id,true);return; }
@@ -120,6 +126,8 @@ public final class WebViewLauncherActivity extends Activity {
                 android.speech.tts.Voice selected=coachTts.getVoice();
                 if(availability<0 || selected==null || selected.getLocale()==null || !"it".equals(selected.getLocale().getLanguage()) || selected.isNetworkConnectionRequired() || (selected.getFeatures()!=null && selected.getFeatures().contains(android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))) {coachSpeechResult(id,true);return;}
             }
+            coachTts.setPitch(0.88f);
+            coachTts.setSpeechRate(0.93f);
             coachTts.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
             coachSpeechId=id;String rest=text.trim();int part=0;int max=Math.min(1800,android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
             while (!rest.isEmpty()) {
