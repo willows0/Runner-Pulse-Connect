@@ -13,8 +13,8 @@ android {
         applicationId 'com.runnerpulse.connect'
         minSdk 28
         targetSdk 35
-        versionCode 43
-        versionName '4.3'
+        versionCode 44
+        versionName '4.4'
     }
 
     compileOptions {
@@ -51,6 +51,7 @@ android {
 dependencies {
     implementation 'com.google.firebase:firebase-messaging:24.1.0'
     implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.webkit:webkit:1.12.1'
     implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.6.2'
     implementation('androidx.browser:browser') {
         version { strictly '1.8.0' }
