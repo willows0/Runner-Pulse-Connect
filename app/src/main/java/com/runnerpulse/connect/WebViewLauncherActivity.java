@@ -79,15 +79,11 @@ public final class WebViewLauncherActivity extends Activity {
     private boolean weatherOrigin(String origin) { return "https://runner-pulse-web.onrender.com".equals(origin) || HOME.equals(origin); }
     private void finishWeatherLocation(boolean allowed) { if(weatherLocationCallback!=null){weatherLocationCallback.invoke(weatherLocationOrigin,allowed,false);weatherLocationCallback=null;weatherLocationOrigin=null;} }
     private String coachSpeechId;
-    private String coachPreviewId;
-    private Runnable coachPreviewDone;
-    private android.app.AlertDialog coachVoiceDialog;
+    private static final String COACH_VOICE_NAME = "it-it-x-itc-local";
     private long lastCoachSpeech = -2000;
     private boolean coachOrigin() { return web != null && web.getUrl() != null && web.getUrl().startsWith(HOME) && !isFinishing() && !isDestroyed() && coachForeground; }
     private void stopCoachTts() {
         coachSpeechId = null;
-        coachPreviewId = null;
-        coachPreviewDone = null;
         if (coachTts != null) try { coachTts.stop(); } catch (Exception ignored) { }
     }
     private void coachSpeechResult(String id, boolean error) {
@@ -102,8 +98,8 @@ public final class WebViewLauncherActivity extends Activity {
             if (!coachTtsReady) return;
             coachTts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
                 @Override public void onStart(String utteranceId) { }
-                @Override public void onDone(String utteranceId) { handler.post(() -> { if (coachPreviewId != null && coachPreviewId.equals(utteranceId)) { Runnable done=coachPreviewDone;coachPreviewId=null;coachPreviewDone=null;if(done!=null)done.run();return; } if (coachSpeechId != null && (coachSpeechId+":last").equals(utteranceId)) { String id=coachSpeechId;coachSpeechId=null;coachSpeechResult(id,false); } }); }
-                @Override public void onError(String utteranceId) { handler.post(() -> { if (coachPreviewId != null && coachPreviewId.equals(utteranceId)) { coachPreviewId=null;coachPreviewDone=null;android.widget.Toast.makeText(WebViewLauncherActivity.this,"Anteprima non disponibile",android.widget.Toast.LENGTH_SHORT).show();return; } if (coachSpeechId != null && utteranceId != null && utteranceId.startsWith(coachSpeechId+":")) { String id=coachSpeechId;stopCoachTts();coachSpeechResult(id,true); } }); }
+                @Override public void onDone(String utteranceId) { handler.post(() -> { if (coachSpeechId != null && (coachSpeechId+":last").equals(utteranceId)) { String id=coachSpeechId;coachSpeechId=null;coachSpeechResult(id,false); } }); }
+                @Override public void onError(String utteranceId) { handler.post(() -> { if (coachSpeechId != null && utteranceId != null && utteranceId.startsWith(coachSpeechId+":")) { String id=coachSpeechId;stopCoachTts();coachSpeechResult(id,true); } }); }
             });
         }));
     }
@@ -113,10 +109,9 @@ public final class WebViewLauncherActivity extends Activity {
         lastCoachSpeech=SystemClock.elapsedRealtime();stopCoachTts();
         if (!coachTtsReady || coachTts == null) { coachSpeechResult(id,true);return; }
         try {
-            // Android does not expose gender: use only the voice auditioned and confirmed by the user.
-            String chosen=getPreferences(MODE_PRIVATE).getString("coach_confirmed_voice_v41", "");
+            // Match the exact voice auditioned on the user's device, not its list position.
             android.speech.tts.Voice local=null;
-            for(android.speech.tts.Voice v: coachLocalItalianVoices()) if(voiceKey(v).equals(chosen)){local=v;break;}
+            for(android.speech.tts.Voice v: coachLocalItalianVoices()) if(COACH_VOICE_NAME.equalsIgnoreCase(v.getName())){local=v;break;}
             if(local==null || coachTts.setVoice(local)!=android.speech.tts.TextToSpeech.SUCCESS){coachSpeechResult(id,true);return;}
             configureCoachSpeech();
             coachSpeechId=id;String rest=text.trim();int part=0;int max=Math.min(1800,android.speech.tts.TextToSpeech.getMaxSpeechInputLength());
@@ -139,51 +134,10 @@ public final class WebViewLauncherActivity extends Activity {
         out.sort((a,b)->{int q=Integer.compare(b.getQuality(),a.getQuality());return q!=0?q:a.getName().compareTo(b.getName());});
         return out;
     }
-    private String voiceKey(android.speech.tts.Voice voice){return String.valueOf(coachTts.getDefaultEngine())+"|"+voice.getLocale().toLanguageTag()+"|"+voice.getName();}
     private void configureCoachSpeech(){
         coachTts.setPitch(1.0f); // preserve the speaker's natural timbre
         coachTts.setSpeechRate(0.96f);
         coachTts.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
-    }
-    private void chooseCoachMaleVoice(){
-        if(!coachOrigin() || coachVoiceDialog!=null)return;
-        stopCoachTts();
-        final java.util.ArrayList<android.speech.tts.Voice> voices;
-        try{voices=coachLocalItalianVoices();}catch(Exception failure){openVoiceSettings();return;}
-        if(voices.isEmpty()){
-            new android.app.AlertDialog.Builder(this).setTitle("Voce del Coach").setMessage("Nessuna voce italiana offline disponibile. Scarica una voce nelle impostazioni vocali e riprova.").setPositiveButton("Impostazioni",(d,w)->openVoiceSettings()).setNegativeButton("Chiudi",null).show();return;
-        }
-        String[] labels=new String[voices.size()];int selected=-1;
-        String previous=getPreferences(MODE_PRIVATE).getString("coach_confirmed_voice_v41", "");
-        for(int i=0;i<voices.size();i++){labels[i]=voices.get(i).getName();if(voiceKey(voices.get(i)).equals(previous))selected=i;}
-        final int[] pick={selected};
-        final boolean[] auditioned={false};
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
-            .setTitle("Scegli la voce maschile")
-            .setSingleChoiceItems(labels,selected,(d,which)->{pick[0]=which;auditioned[0]=false;stopCoachTts();((android.app.AlertDialog)d).getButton(android.content.DialogInterface.BUTTON_POSITIVE).setEnabled(false);((android.app.AlertDialog)d).getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setEnabled(true);})
-            .setNegativeButton("Annulla",null)
-            .setNeutralButton("Ascolta prova",null)
-            .setPositiveButton("Conferma voce maschile",null).create();
-        coachVoiceDialog=dialog;
-        dialog.setOnDismissListener(d->{stopCoachTts();coachVoiceDialog=null;});
-        dialog.setOnShowListener(d->{
-            android.widget.Button confirm=dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
-            android.widget.Button preview=dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL);
-            confirm.setEnabled(false);preview.setEnabled(pick[0]>=0);
-            preview.setOnClickListener(v->{
-                if(pick[0]<0 || !coachOrigin() || !coachTtsReady)return;
-                stopCoachTts();auditioned[0]=false;confirm.setEnabled(false);
-                try{
-                    if(coachTts.setVoice(voices.get(pick[0]))!=android.speech.tts.TextToSpeech.SUCCESS)return;
-                    configureCoachSpeech();
-                    final int heard=pick[0];coachPreviewId="preview-"+SystemClock.elapsedRealtime();
-                    coachPreviewDone=()->{if(dialog.isShowing() && pick[0]==heard){auditioned[0]=true;confirm.setEnabled(true);}};
-                    if(coachTts.speak("Ciao! Sono il tuo allenatore. Oggi lavoriamo insieme, con calma, un passo alla volta.",android.speech.tts.TextToSpeech.QUEUE_FLUSH,speechParams(),coachPreviewId)!=android.speech.tts.TextToSpeech.SUCCESS)stopCoachTts();
-                }catch(Exception failure){stopCoachTts();}
-            });
-            confirm.setOnClickListener(v->{if(!auditioned[0] || pick[0]<0)return;getPreferences(MODE_PRIVATE).edit().putString("coach_confirmed_voice_v41",voiceKey(voices.get(pick[0]))).apply();dialog.dismiss();});
-        });
-        dialog.show();
     }
     private Bundle speechParams(){Bundle b=new Bundle();b.putFloat(android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME,1f);return b;}
     private void openVoiceSettings(){
@@ -453,7 +407,11 @@ public final class WebViewLauncherActivity extends Activity {
                 if(text==null || text.trim().isEmpty() || text.length()>12000 || requestId==null || !requestId.matches("[0-9-]{1,64}"))return;
                 runOnUiThread(() -> speakCoachLocal(text,requestId));
             }
-            @JavascriptInterface public void chooseCoachMaleVoice(){runOnUiThread(() -> WebViewLauncherActivity.this.chooseCoachMaleVoice());}
+            // New capability marker: older clients may still require manual selection.
+            @JavascriptInterface public void speakCoachFixed(String text,String requestId) {
+                if(text==null || text.length()>12000 || requestId==null || !requestId.matches("[A-Za-z0-9-]{1,80}"))return;
+                runOnUiThread(() -> speakCoachLocal(text,requestId));
+            }
             @JavascriptInterface public void stopCoachSpeech() {
                 runOnUiThread(() -> { if (web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME)) stopCoachTts(); });
             }
@@ -883,5 +841,5 @@ public final class WebViewLauncherActivity extends Activity {
             finish();
         }
     }
-    @Override protected void onDestroy() { if(coachVoiceDialog!=null)coachVoiceDialog.dismiss();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
