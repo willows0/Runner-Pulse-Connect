@@ -76,18 +76,46 @@ public final class WebViewLauncherActivity extends Activity {
     private static final int WEATHER_LOCATION_REQUEST=8025;
     private static final int PHONE_GPS_REQUEST=8026;
     private String phoneGpsPermissionId;
+    private boolean phoneGpsPermissionReady;
+    private boolean phoneGpsActivityAsked;
     private boolean phoneGpsPrecise(){return ContextCompat.checkSelfPermission(this,android.Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
     private void emitPhoneGpsPermission(String id,boolean allowed){
         if(id==null||web==null||web.getUrl()==null||!web.getUrl().startsWith(HOME)||isFinishing()||isDestroyed())return;
         web.evaluateJavascript("window.dispatchEvent(new CustomEvent('runnerpulse:phone-gps-permission',{detail:{id:"+org.json.JSONObject.quote(id)+",allowed:"+allowed+"}}));",null);
     }
+    private boolean phoneGpsActivityGranted(){
+        return Build.VERSION.SDK_INT < 29 || ContextCompat.checkSelfPermission(this,
+                android.Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED;
+    }
+    // Ask only from the explicit GPS start action; never from weather or app launch.
     private void preparePhoneGps(String id){
         if(!coachOrigin())return;
-        if(phoneGpsPrecise()){emitPhoneGpsPermission(id,true);return;}
         if(phoneGpsPermissionId!=null){emitPhoneGpsPermission(id,false);return;}
+        ArrayList<String> missing = new ArrayList<>();
+        if(!phoneGpsPrecise()){
+            // Android 12+: request coarse and fine together for the precision choice.
+            missing.add(android.Manifest.permission.ACCESS_FINE_LOCATION);
+            missing.add(android.Manifest.permission.ACCESS_COARSE_LOCATION);
+        }
+        if(!phoneGpsActivityGranted() && !phoneGpsActivityAsked){
+            missing.add(android.Manifest.permission.ACTIVITY_RECOGNITION);
+            phoneGpsActivityAsked=true;
+        }
+        if(missing.isEmpty()){emitPhoneGpsPermission(id,phoneGpsPrecise());return;}
         phoneGpsPermissionId=id;
-        try{ActivityCompat.requestPermissions(this,new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},PHONE_GPS_REQUEST);}
-        catch(Exception e){phoneGpsPermissionId=null;emitPhoneGpsPermission(id,false);}
+        phoneGpsPermissionReady=false;
+        try{ActivityCompat.requestPermissions(this,missing.toArray(new String[0]),PHONE_GPS_REQUEST);}
+        catch(Exception e){phoneGpsPermissionReady=true;completePhoneGpsPermission();}
+    }
+    // The permission result can arrive before onResume. Wait for the foreground
+    // WebView before starting the existing GPS foreground service.
+    private void completePhoneGpsPermission(){
+        if(!phoneGpsPermissionReady||phoneGpsPermissionId==null||!coachOrigin()||!hasWindowFocus())return;
+        String id=phoneGpsPermissionId;
+        phoneGpsPermissionId=null;
+        phoneGpsPermissionReady=false;
+        // Activity recognition is optional: refusing it must not block GPS.
+        emitPhoneGpsPermission(id,phoneGpsPrecise());
     }
     private void keepGpsScreen(boolean enabled){
         if(enabled&&coachOrigin()&&phoneGpsPrecise())getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -383,7 +411,7 @@ public final class WebViewLauncherActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if(requestCode==COACH_MIC_REQUEST)return;
-        if(requestCode==PHONE_GPS_REQUEST){String id=phoneGpsPermissionId;phoneGpsPermissionId=null;emitPhoneGpsPermission(id,phoneGpsPrecise());return;}
+        if(requestCode==PHONE_GPS_REQUEST){phoneGpsPermissionReady=true;completePhoneGpsPermission();return;}
         if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME) && !isFinishing());return;}
         if (requestCode != PUSH_PERMISSION_REQUEST || !pushPermissionPending) return;
         pushPermissionPending = false;
@@ -778,6 +806,7 @@ public final class WebViewLauncherActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         coachForeground=true;
+        completePhoneGpsPermission();
         if(refreshTtsOnResume){refreshTtsOnResume=false;coachTtsReady=false;if(coachTts!=null)coachTts.shutdown();initCoachTts();}
         if (appUpdateCheck != null) appUpdateCheck.resume();
         receiveLoginCallback(getIntent());
@@ -808,6 +837,7 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) completePhoneGpsPermission();
         if (hasFocus && appUpdateCheck != null) appUpdateCheck.focus();
     }
     private void receiveNotificationTap(Intent intent) {
