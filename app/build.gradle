@@ -7,14 +7,19 @@ plugins {
 
 android {
     namespace 'com.runnerpulse.connect'
-    compileSdk 35
+    compileSdk 36
+
+    buildFeatures {
+        buildConfig true
+    }
 
     defaultConfig {
+        buildConfigField 'boolean', 'PLAY_DISTRIBUTION', (project.findProperty('rpPlayBuild') == 'true' ? 'true' : 'false')
         applicationId 'com.runnerpulse.connect'
         minSdk 28
-        targetSdk 35
-        versionCode 45
-        versionName '4.5'
+        targetSdk 36
+        versionCode 46
+        versionName '4.6'
     }
 
     compileOptions {
