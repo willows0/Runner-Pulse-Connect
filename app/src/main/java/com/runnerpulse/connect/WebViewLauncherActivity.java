@@ -395,7 +395,7 @@ public final class WebViewLauncherActivity extends Activity {
         super.onCreate(state);
         initCoachTts();
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
-        appUpdateCheck = new AppUpdateCheck(this, () -> splash == null && healthQueue.current() == null);
+        if (!BuildConfig.PLAY_DISTRIBUTION) appUpdateCheck = new AppUpdateCheck(this, () -> splash == null && healthQueue.current() == null);
         if (state != null) {pendingState=state.getString("mobileLoginState");pendingCalendarResult=state.getString("calendarResult");}
         // Explicit insets: Android 15 enforces edge-to-edge even for target SDK 35.
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -629,6 +629,12 @@ public final class WebViewLauncherActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
+                // Play builds receive native updates exclusively through Google Play.
+                if (BuildConfig.PLAY_DISTRIBUTION && "runner-pulse-web.onrender.com".equalsIgnoreCase(uri.getHost()) &&
+                    (UpdatePolicy.DOWNLOAD_PATH.equals(uri.getPath()) || uri.getQueryParameter("appUpdate") != null || uri.getQueryParameter("appUpdateTest") != null)) {
+                    android.widget.Toast.makeText(WebViewLauncherActivity.this, "Aggiornamenti disponibili tramite Google Play", android.widget.Toast.LENGTH_SHORT).show();
+                    return true;
+                }
                 if ("runnerpulsecalendar".equalsIgnoreCase(scheme) && "start".equalsIgnoreCase(uri.getHost())) {
                     String target = uri.getQueryParameter("url");
                     if (target == null) return true;
@@ -810,6 +816,7 @@ public final class WebViewLauncherActivity extends Activity {
         intent.removeExtra("runnerpulse_notification_path");
         boolean updateDownload = intent.getBooleanExtra("runnerpulse_update_download", false);
         intent.removeExtra("runnerpulse_update_download");
+        if (BuildConfig.PLAY_DISTRIBUTION && path != null && (path.contains("appUpdate=") || path.contains("appUpdateTest=") || path.startsWith(UpdatePolicy.DOWNLOAD_PATH))) return;
         if ("/index.html?appUpdate=1".equals(path) && appUpdateCheck != null) {
             appUpdateCheck.requestNow(updateDownload);
             return;

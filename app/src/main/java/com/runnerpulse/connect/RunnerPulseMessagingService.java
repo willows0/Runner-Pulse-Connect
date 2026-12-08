@@ -33,6 +33,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         String body = data.getOrDefault("body", "Hai un nuovo messaggio dal Coach.");
         boolean update = "app_update".equals(data.get("type"));
         boolean testUpdate = "app_update_test".equals(data.get("type"));
+        if (BuildConfig.PLAY_DISTRIBUTION && (update || testUpdate)) return;
         if (update || testUpdate) {
             try {
                 long offered = Long.parseLong(data.getOrDefault("versionCode", "0"));
