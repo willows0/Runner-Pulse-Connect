@@ -67,15 +67,15 @@ jobs:
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" verify "$apk"
           badging=$("$tools/aapt" dump badging "$apk")
-          printf '%s\n' "$badging" | grep -F "package: name='com.runnerpulse.connect' versionCode='47' versionName='4.7'"
+          printf '%s\n' "$badging" | grep -F "package: name='com.runnerpulse.connect' versionCode='48' versionName='4.8'"
           printf '%s\n' "$badging" | grep -Fx "targetSdkVersion:'36'"
           mkdir -p play-output
-          cp "$aab" play-output/Runner-Pulse-4.7-code47.aab
-          (cd play-output && sha256sum Runner-Pulse-4.7-code47.aab > sha256.txt)
+          cp "$aab" play-output/Runner-Pulse-4.8-code48.aab
+          (cd play-output && sha256sum Runner-Pulse-4.8-code48.aab > sha256.txt)
       - name: Salva AAB per Play Console
         uses: actions/upload-artifact@v4
         with:
-          name: Runner-Pulse-Google-Play-4.7-AAB
+          name: Runner-Pulse-Google-Play-4.8-AAB
           path: play-output/
           if-no-files-found: error
           retention-days: 30
