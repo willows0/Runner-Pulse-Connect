@@ -250,7 +250,7 @@ public final class WebViewLauncherActivity extends Activity {
             ((android.view.ViewGroup) old.getParent()).removeView(old);
         }
     }
-    private long lastBackPressedAt = 0L;
+    private boolean backPending = false;
     // Avoid launching repeated Health Connect activities during Home startup.
     // The web page can request the same data repeatedly as widgets initialize.
     private long lastHealthStatusAt = 0L;
@@ -738,8 +738,19 @@ public final class WebViewLauncherActivity extends Activity {
                 }
             }
         });
-        // Production: open Runner Pulse directly, without diagnostic pages.
-        web.loadUrl(HOME);
+        // Restore the WebView history on Activity recreation. The web module
+        // restores the authenticated SPA screen and scroll after a process death.
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::navigateBack);
+        }
+        android.webkit.WebBackForwardList restored = state == null ? null : web.restoreState(state);
+        if (restored == null || restored.getCurrentItem() == null ||
+            !restored.getCurrentItem().getUrl().startsWith(HOME)) {
+            web.loadUrl(HOME);
+        } else {
+            handler.postDelayed(() -> { if (!startupComplete) checkAppReady(); }, 500L);
+        }
     }
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
@@ -976,22 +987,26 @@ public final class WebViewLauncherActivity extends Activity {
         });
     }
     private void showError(String message) { dismissSplash(); progress.setVisibility(View.GONE); error.setText(message); error.setVisibility(View.VISIBLE); }
-    @Override protected void onSaveInstanceState(Bundle out) { web.saveState(out); out.putString("mobileLoginState",pendingState);out.putString("calendarResult",pendingCalendarResult); super.onSaveInstanceState(out); }
-    @Override public void onBackPressed() {
-        // A second Back press always exits, even if the web app has accumulated
-        // a long SPA navigation history or a modal has trapped navigation.
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (now - lastBackPressedAt < 2200) {
-            finish();
-            return;
+    @Override protected void onSaveInstanceState(Bundle out) { if(web!=null)web.saveState(out); out.putString("mobileLoginState",pendingState);out.putString("calendarResult",pendingCalendarResult); super.onSaveInstanceState(out); }
+    private void navigateBack() {
+        if (backPending || isFinishing() || isDestroyed()) return;
+        if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) {
+            moveTaskToBack(true); return;
         }
-        lastBackPressedAt = now;
-        if (web != null && web.canGoBack()) {
-            web.goBack();
-            android.widget.Toast.makeText(this, "Premi di nuovo Indietro per uscire", android.widget.Toast.LENGTH_SHORT).show();
-        } else {
-            finish();
-        }
+        backPending = true;
+        final WebView current = web;
+        // Fallback supports the existing web version while the web patch deploys.
+        String js = "(function(){if(typeof window.rpAndroidBack==='function')return window.rpAndroidBack();"
+            + "var d=Array.from(document.querySelectorAll('dialog[open]')).pop();"
+            + "if(d){if(d.dispatchEvent(new Event('cancel',{cancelable:true}))&&d.open)d.close();return true;}"
+            + "var o=document.getElementById('detailOverlay');if(o&&!o.hidden){document.getElementById('closeDetail').click();return true;}"
+            + "var p=document.querySelector('main > .page.active');if(p&&p.id!=='home'&&window.rpActivatePage){window.rpActivatePage('home');return true;}return false;})()";
+        current.evaluateJavascript(js, result -> {
+            backPending = false;
+            if (web != current || isFinishing() || isDestroyed()) return;
+            if (!"true".equals(result)) moveTaskToBack(true);
+        });
     }
+    @Override public void onBackPressed() { navigateBack(); }
     @Override protected void onDestroy() { stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
