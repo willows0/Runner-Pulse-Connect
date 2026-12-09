@@ -29,6 +29,14 @@ public final class PhoneGpsTrackTest {
         check(PhoneGpsTrack.MAX_ACTIVE_MS==28800000);
         PhoneGpsTrack full=new PhoneGpsTrack(false);for(int i=0;i<PhoneGpsTrack.LIMIT;i++)full.points.add(new PhoneGpsTrack.Point(45,7,0,0,0,null));
         check(add(full,45,1000,4).equals("full"));
+        PhoneGpsTrack altBike=new PhoneGpsTrack(true);
+        check(altBike.add(45,7,4,1000,1000,0,120d,5d).equals("ok"));
+        check(altBike.points.get(0).altitude==120d&&altBike.points.get(0).accuracy==4d&&altBike.points.get(0).verticalAccuracy==5d);
+        check(altBike.add(45.0002,7,4,7000,7000,6,130d,30d).equals("ok"));
+        check(altBike.points.get(1).altitude==null&&altBike.points.get(1).verticalAccuracy==null);
+        check(altBike.add(45.0002,7,4,16000,16000,15,130d,5d).equals("still")&&altBike.speed==null);
+        PhoneGpsTrack altRun=new PhoneGpsTrack(false);
+        check(altRun.add(45,7,4,1000,1000,0,120d,5d).equals("ok")&&altRun.points.get(0).altitude==null);
         System.out.println(checks+" GPS checks passed");
     }
 }
