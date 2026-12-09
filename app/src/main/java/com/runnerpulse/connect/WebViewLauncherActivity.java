@@ -201,6 +201,19 @@ public final class WebViewLauncherActivity extends Activity {
     private ValueCallback<Uri[]> fileChooserCallback;
     private WebView web;
     private AppUpdateCheck appUpdateCheck;
+    private PlayUpdateCheck playUpdateCheck;
+    private boolean safeForPlayUpdate() {
+        if (splash != null || healthQueue.current() != null || phoneGpsPermissionId != null
+                || fileChooserCallback != null) return false;
+        // Do not suggest installing an update while the native GPS service is active.
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am != null) for (android.app.ActivityManager.RunningServiceInfo service : am.getRunningServices(Integer.MAX_VALUE)) {
+                if (PhoneGpsService.class.getName().equals(service.service.getClassName())) return false;
+            }
+        } catch (RuntimeException ignored) { }
+        return true;
+    }
     private ProgressBar progress;
     private TextView error;
     private String pendingState;
@@ -424,6 +437,10 @@ public final class WebViewLauncherActivity extends Activity {
         initCoachTts();
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         if (!BuildConfig.PLAY_DISTRIBUTION) appUpdateCheck = new AppUpdateCheck(this, () -> splash == null && healthQueue.current() == null);
+        else {
+            try { playUpdateCheck = new PlayUpdateCheck(this, this::safeForPlayUpdate); }
+            catch (RuntimeException error) { android.util.Log.d("RunnerPulseUpdate", "Play non disponibile", error); }
+        }
         if (state != null) {pendingState=state.getString("mobileLoginState");pendingCalendarResult=state.getString("calendarResult");}
         // Explicit insets: Android 15 enforces edge-to-edge even for target SDK 35.
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -811,6 +828,7 @@ public final class WebViewLauncherActivity extends Activity {
         // Mark only pauses caused while a Health Connect request is active.
         if (healthQueue.current() != null) healthActivityInBackground = true;
         if (appUpdateCheck != null) appUpdateCheck.pause();
+        if (playUpdateCheck != null) playUpdateCheck.pause();
         super.onPause();
     }
 
@@ -820,6 +838,7 @@ public final class WebViewLauncherActivity extends Activity {
         completePhoneGpsPermission();
         if(refreshTtsOnResume){refreshTtsOnResume=false;coachTtsReady=false;if(coachTts!=null)coachTts.shutdown();initCoachTts();}
         if (appUpdateCheck != null) appUpdateCheck.resume();
+        if (playUpdateCheck != null) playUpdateCheck.resume();
         receiveLoginCallback(getIntent());
         receiveCalendarCallback(getIntent());
         receiveHealthCallback(getIntent());
@@ -850,6 +869,7 @@ public final class WebViewLauncherActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) completePhoneGpsPermission();
         if (hasFocus && appUpdateCheck != null) appUpdateCheck.focus();
+        if (hasFocus && playUpdateCheck != null) playUpdateCheck.focus();
     }
     private void receiveNotificationTap(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("runnerpulse_notification_path")) return;
@@ -978,6 +998,7 @@ public final class WebViewLauncherActivity extends Activity {
                         startupComplete = true;
                         handler.removeCallbacks(startupRetry);
                         dismissSplash();
+                        if (playUpdateCheck != null) playUpdateCheck.focus();
                     }
                 });
                 return;
@@ -1008,5 +1029,5 @@ public final class WebViewLauncherActivity extends Activity {
         });
     }
     @Override public void onBackPressed() { navigateBack(); }
-    @Override protected void onDestroy() { stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); if (playUpdateCheck != null) playUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
