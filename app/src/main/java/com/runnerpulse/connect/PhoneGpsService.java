@@ -36,10 +36,15 @@ public final class PhoneGpsService extends Service implements LocationListener {
         void freeze(){total=elapsed();started=-1;track.gap();}
         JSONObject json() throws JSONException {
             JSONArray pts=new JSONArray();
-            for(PhoneGpsTrack.Point p:track.points)pts.put(new JSONArray().put(p.lat).put(p.lon).put(p.seconds).put(p.meters).put(p.segment).put(p.speed==null?JSONObject.NULL:p.speed));
+            for(PhoneGpsTrack.Point p:track.points){
+                JSONArray row=new JSONArray().put(p.lat).put(p.lon).put(p.seconds).put(p.meters).put(p.segment).put(p.speed==null?JSONObject.NULL:p.speed);
+                if(track.bike)row.put(p.altitude==null?JSONObject.NULL:p.altitude).put(p.accuracy==null?JSONObject.NULL:p.accuracy).put(p.verticalAccuracy==null?JSONObject.NULL:p.verticalAccuracy);
+                pts.put(row);
+            }
             return new JSONObject().put("id",id).put("sport",sport).put("phase",phase).put("status",status).put("date",date).put("seconds",elapsed()/1000d).put("meters",track.meters).put("speed",track.speed==null?JSONObject.NULL:track.speed).put("points",pts);
         }
     }
+    private static Double optionalNumber(JSONArray p,int i){double value=p.optDouble(i,Double.NaN);return Double.isFinite(value)?value:null;}
     static boolean validOwner(String owner){return owner!=null&&owner.matches("runnerPulseActivitiesV1:uid:[A-Za-z0-9._:@-]{1,128}");}
     private static AtomicFile file(Context c,String owner) throws Exception {
         byte[] digest=MessageDigest.getInstance("SHA-256").digest(owner.getBytes(StandardCharsets.UTF_8));
@@ -62,7 +67,7 @@ public final class PhoneGpsService extends Service implements LocationListener {
             Draft d=new Draft(owner,o.getString("sport"),o.getString("id"));
             d.date=o.optLong("date");d.total=Math.max(0,Math.round(o.optDouble("seconds",0)*1000));
             JSONArray arr=o.getJSONArray("points");if(arr.length()>PhoneGpsTrack.LIMIT)return null;
-            for(int i=0;i<arr.length();i++){JSONArray p=arr.getJSONArray(i);d.track.points.add(new PhoneGpsTrack.Point(p.getDouble(0),p.getDouble(1),p.getDouble(2),p.getDouble(3),p.getInt(4),p.isNull(5)?null:p.getDouble(5)));}
+            for(int i=0;i<arr.length();i++){JSONArray p=arr.getJSONArray(i);d.track.points.add(new PhoneGpsTrack.Point(p.getDouble(0),p.getDouble(1),p.getDouble(2),p.getDouble(3),p.getInt(4),p.isNull(5)?null:p.getDouble(5),optionalNumber(p,6),optionalNumber(p,7),optionalNumber(p,8)));}
             if(!d.track.points.isEmpty()){PhoneGpsTrack.Point p=d.track.points.get(d.track.points.size()-1);d.track.meters=p.meters;d.track.segment=p.segment+1;}
             d.phase="finished".equals(o.optString("phase"))?"finished":"paused";
             d.status=d.phase.equals("finished")?"Attività terminata. Salva o scarta.":"Registrazione recuperata. Riprendi o termina.";
@@ -131,7 +136,7 @@ public final class PhoneGpsService extends Service implements LocationListener {
     @Override public void onLocationChanged(Location l){
         Draft d=recording;if(d==null||d!=active||!("running".equals(d.phase)||"acquiring".equals(d.phase)))return;
         long now=SystemClock.elapsedRealtime(),fix=l.getElapsedRealtimeNanos()/1000000;
-        String result=d.track.add(l.getLatitude(),l.getLongitude(),l.hasAccuracy()?l.getAccuracy():Double.NaN,fix,now,d.elapsed()/1000d);
+        String result=d.track.add(l.getLatitude(),l.getLongitude(),l.hasAccuracy()?l.getAccuracy():Double.NaN,fix,now,d.elapsed()/1000d,l.hasAltitude()?l.getAltitude():null,l.hasVerticalAccuracy()?(double)l.getVerticalAccuracyMeters():null);
         if("full".equals(result)){end("Limite dei punti raggiunto. Salva l’attività.");return;}
         if("acquiring".equals(d.phase)&&"ok".equals(result)){d.started=now;if(d.date==0)d.date=System.currentTimeMillis();d.phase="running";checkpoint(this,d);}
         if("ok".equals(result)||"still".equals(result))d.status="GPS attivo · anche a schermo spento";else if("weak".equals(result))d.status="Segnale GPS debole.";
