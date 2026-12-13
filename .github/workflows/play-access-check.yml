@@ -1,0 +1,60 @@
+name: Verifica accesso Google Play
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/play-access-check.yml']
+permissions: {}
+concurrency:
+  group: runner-pulse-play-access
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository_id == '1455640207' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - name: Autenticazione temporanea Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: projects/602428716854/locations/global/workloadIdentityPools/github-runner-pulse/providers/github
+          service_account: runner-pulse-publisher@runnerpulse.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Verifica canale di test senza pubblicare
+        env:
+          PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error, sys
+          base = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.runnerpulse.connect/edits'
+          def request(method, url, payload=None):
+              req = urllib.request.Request(url, method=method, headers={'Authorization': 'Bearer '+os.environ['PLAY_TOKEN'], 'Content-Type': 'application/json'}, data=json.dumps(payload).encode() if payload is not None else None)
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as res:
+                      raw=res.read()
+                      return json.loads(raw) if raw else {}
+              except urllib.error.HTTPError as error:
+                  print('Google Play HTTP',error.code, file=sys.stderr)
+                  try:
+                      data=json.loads(error.read()).get('error',{})
+                      print('Status:',str(data.get('status',''))[:100],file=sys.stderr)
+                      for detail in data.get('details',[]):
+                          if detail.get('reason'): print('Reason:',str(detail['reason'])[:100],file=sys.stderr)
+                  except Exception:
+                      pass
+                  raise SystemExit(1)
+          edit=request('POST',base,{})['id']
+          try:
+              track=request('GET',base+'/'+edit+'/tracks/internal')
+              versions=[str(v) for r in track.get('releases',[]) for v in r.get('versionCodes',[])]
+              print('Accesso al canale internal confermato. Versioni:', ', '.join(versions) or 'nessuna')
+          finally:
+              request('DELETE',base+'/'+edit)
+              print('Verifica conclusa. Nessuna release caricata o pubblicata.')
+          PY
