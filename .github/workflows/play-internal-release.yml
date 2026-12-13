@@ -1,0 +1,161 @@
+name: Runner Pulse - pubblicazione Google Play test interno
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/play-internal-release.yml'
+      - 'app/build.gradle'
+permissions: {}
+concurrency:
+  group: runner-pulse-play-access
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository_id == '1455640207' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      code: ${{ steps.bundle.outputs.code }}
+      version: ${{ steps.bundle.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
+      - name: Compila AAB Play con la chiave esistente
+        env:
+          RP_KEYSTORE_BASE64: ${{ secrets.RUNNER_PULSE_KEYSTORE_BASE64 }}
+          RP_KEYSTORE_PATH: ${{ runner.temp }}/runnerpulse-play.jks
+          RP_KEYSTORE_PASSWORD: ${{ secrets.RUNNER_PULSE_STORE_PASSWORD }}
+          RP_KEY_ALIAS: runnerpulse
+          RP_KEY_PASSWORD: ${{ secrets.RUNNER_PULSE_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$RP_KEYSTORE_BASE64" && test -n "$RP_KEYSTORE_PASSWORD" || { echo 'Firma release non configurata; pubblicazione bloccata.'; exit 1; }
+          umask 077
+          trap 'rm -f "$RP_KEYSTORE_PATH"' EXIT
+          printf '%s' "$RP_KEYSTORE_BASE64" | base64 --decode > "$RP_KEYSTORE_PATH"
+          test -s "$RP_KEYSTORE_PATH"
+          gradle :app:bundleRelease -PrpPlayBuild=true --no-daemon
+      - name: Verifica firma AAB e versione
+        id: bundle
+        run: |
+          set -euo pipefail
+          aab=app/build/outputs/bundle/release/app-release.aab
+          test -s "$aab"
+          jarsigner -verify "$aab" > "$RUNNER_TEMP/aab-verify.txt"
+          grep -q 'jar verified' "$RUNNER_TEMP/aab-verify.txt"
+          keytool -printcert -jarfile "$aab" > "$RUNNER_TEMP/aab-cert.txt"
+          grep -q 'SHA256:' "$RUNNER_TEMP/aab-cert.txt"
+          code=$(awk '$1 == "versionCode" {print $2; exit}' app/build.gradle)
+          version=$(awk '$1 == "versionName" {print $2; exit}' app/build.gradle | tr -d "'\"")
+          [[ "$code" =~ ^[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "AAB firmato verificato: $version ($code)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Runner-Pulse-Play-${{ steps.bundle.outputs.version }}-code${{ steps.bundle.outputs.code }}
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: build
+    if: github.repository_id == '1455640207' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Runner-Pulse-Play-${{ needs.build.outputs.version }}-code${{ needs.build.outputs.code }}
+          path: bundle
+      - name: Autenticazione temporanea Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: projects/602428716854/locations/global/workloadIdentityPools/github-runner-pulse/providers/github
+          service_account: runner-pulse-publisher@runnerpulse.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Rilascia esclusivamente sul canale internal
+        env:
+          PLAY_TOKEN: ${{ steps.auth.outputs.access_token }}
+          VERSION_CODE: ${{ needs.build.outputs.code }}
+          VERSION_NAME: ${{ needs.build.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.request, urllib.error, pathlib
+          base = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.runnerpulse.connect/edits'
+          upload = 'https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/com.runnerpulse.connect/edits'
+          code = int(os.environ['VERSION_CODE'])
+          version = os.environ['VERSION_NAME']
+          token = os.environ['PLAY_TOKEN']
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          opener=urllib.request.build_opener(NoRedirect())
+          def request(method,url,body=None,content_type='application/json',timeout=40):
+              data=json.dumps(body).encode() if isinstance(body,dict) else body
+              req=urllib.request.Request(url,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':content_type},data=data)
+              try:
+                  with opener.open(req,timeout=timeout) as response:
+                      raw=response.read()
+                      return json.loads(raw) if raw else {}
+              except urllib.error.HTTPError as error:
+                  print('Google Play HTTP',error.code,file=sys.stderr)
+                  try:
+                      e=json.loads(error.read()).get('error',{})
+                      print(str(e.get('status',''))[:100],str(e.get('message',''))[:500],file=sys.stderr)
+                  except Exception:
+                      pass
+                  raise
+          edit=request('POST',base,{})['id']
+          committing=False
+          committed=False
+          try:
+              root=base+'/'+edit
+              track=request('GET',root+'/tracks/internal')
+              releases=track.get('releases',[])
+              current=[int(v) for r in releases for v in r.get('versionCodes',[])]
+              if code in current and any(r.get('status')=='completed' and str(code) in [str(v) for v in r.get('versionCodes',[])] for r in releases):
+                  print('Versione gia presente sul canale internal:',code)
+                  sys.exit(0)
+              if any(v>=code for v in current) or any(r.get('status')!='completed' for r in releases) or len(releases)>1:
+                  raise RuntimeError('Canale internal con versione uguale/superiore o release non conclusa: nessuna modifica.')
+              existing=request('GET',root+'/bundles').get('bundles',[])
+              if any(int(b['versionCode'])>=code for b in existing):
+                  raise RuntimeError('VersionCode gia usato o superato: nessuna sovrascrittura.')
+              aab=pathlib.Path('bundle/app-release.aab').read_bytes()
+              if not aab: raise RuntimeError('Bundle vuoto.')
+              result=request('POST',upload+'/'+edit+'/bundles?uploadType=media',aab,'application/octet-stream',180)
+              if int(result['versionCode'])!=code: raise RuntimeError('VersionCode del bundle non corrispondente.')
+              notes='Nuova conversazione vocale a schermo intero, correzione permesso microfono e miglioramenti di stabilita.' if code==51 else 'Aggiornamento Runner Pulse '+version+'.'
+              release={'track':'internal','releases':[{'name':version,'versionCodes':[str(code)],'status':'completed','releaseNotes':[{'language':'it-IT','text':notes}]}]}
+              request('PUT',root+'/tracks/internal',release)
+              request('POST',root+':validate',{})
+              committing=True
+              request('POST',root+':commit',{})
+              committed=True
+              print('Google Play ha accettato il rilascio internal:',version,code)
+          finally:
+              if not committing:
+                  try: request('DELETE',base+'/'+edit)
+                  except Exception: print('Impossibile chiudere la modifica temporanea.',file=sys.stderr)
+              elif not committed:
+                  print('Esito commit non confermato: controllare Play Console prima di riprovare.',file=sys.stderr)
+          PY
