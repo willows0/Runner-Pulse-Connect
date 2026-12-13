@@ -377,7 +377,20 @@ public final class WebViewLauncherActivity extends Activity {
                 @Override public void onEndOfSpeech(){}
                 @Override public void onPartialResults(Bundle p){}
                 @Override public void onEvent(int type,Bundle p){}
-                @Override public void onError(int error){if(!valid())return;stopConversationRecognition();conversationResult(id,"","Nessun messaggio riconosciuto o microfono non disponibile.");}
+                @Override public void onError(int error){
+                    if(!valid())return;stopConversationRecognition();
+                    String message;
+                    switch(error){
+                        case android.speech.SpeechRecognizer.ERROR_NO_MATCH:
+                        case android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT: message="Nessun messaggio riconosciuto.";break;
+                        case android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: message="Autorizza il microfono nelle impostazioni Android.";break;
+                        case android.speech.SpeechRecognizer.ERROR_NETWORK:
+                        case android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT: message="Riconoscimento vocale: connessione non disponibile.";break;
+                        case android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY: message="Microfono occupato. Riprova.";break;
+                        default: message="Riconoscimento vocale non disponibile. Riprova.";
+                    }
+                    conversationResult(id,"",message);
+                }
                 @Override public void onResults(Bundle result){if(!valid())return;ArrayList<String> values=result.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);String text=values==null||values.isEmpty()?"":values.get(0);stopConversationRecognition();conversationResult(id,text,"");}
             });
             Intent intent=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
