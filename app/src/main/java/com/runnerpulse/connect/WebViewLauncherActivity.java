@@ -40,6 +40,31 @@ import androidx.browser.customtabs.CustomTabsIntent;
 /** Full-screen web shell. Google OAuth cannot be completed inside embedded WebView. */
 public final class WebViewLauncherActivity extends Activity {
     private static final String HOME = "https://runner-pulse-web.onrender.com/";
+    private static boolean officialBrowserLink(Uri uri) {
+        if (uri == null) return false;
+        String link = uri.toString();
+        return "https://www.facebook.com/1559477807241698".equals(link)
+            || "https://www.instagram.com/runnerpulse0/".equals(link)
+            || "https://www.youtube.com/@runnerpulse123".equals(link)
+            || (HOME + "scopri").equals(link);
+    }
+    private void openOfficialBrowserLink(Uri uri) {
+        // Prefer a separate Chrome tab, preserving the existing Runner Pulse WebView.
+        try {
+            Intent chrome = new Intent(Intent.ACTION_VIEW, uri);
+            chrome.addCategory(Intent.CATEGORY_BROWSABLE);
+            chrome.setPackage("com.android.chrome");
+            chrome.putExtra(android.provider.Browser.EXTRA_CREATE_NEW_TAB, true);
+            startActivity(chrome);
+            return;
+        } catch (android.content.ActivityNotFoundException | SecurityException ignored) { }
+        // Chrome may not be installed or enabled. Use a browser Custom Tab instead.
+        try { new CustomTabsIntent.Builder().build().launchUrl(this, uri); }
+        catch (Exception ignored) {
+            android.widget.Toast.makeText(this, "Browser non disponibile / Browser unavailable", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private long lastActivityShare = -2000;
     private void shareActivityImage(String encoded) {
         try {
@@ -687,6 +712,10 @@ public final class WebViewLauncherActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
+                if (request.isForMainFrame() && officialBrowserLink(uri)) {
+                    openOfficialBrowserLink(uri);
+                    return true;
+                }
                 // Play builds receive native updates exclusively through Google Play.
                 if (BuildConfig.PLAY_DISTRIBUTION && "runner-pulse-web.onrender.com".equalsIgnoreCase(uri.getHost()) &&
                     (UpdatePolicy.DOWNLOAD_PATH.equals(uri.getPath()) || uri.getQueryParameter("appUpdate") != null || uri.getQueryParameter("appUpdateTest") != null)) {
