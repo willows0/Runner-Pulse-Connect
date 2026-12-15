@@ -39,6 +39,10 @@ class MainActivity : ComponentActivity() {
     private var client: HealthConnectClient? = null
     private var homePending = 0
     private var homePayload = JSONObject()
+    private var homeScope = "health-connect"
+    private var homeOwner = ""
+    private fun originFilter(): Set<DataOrigin> = if (homeScope == "samsung") setOf(DataOrigin("com.sec.android.app.shealth")) else emptySet()
+    private fun tagged(data: JSONObject): JSONObject = data.put("originScope", homeScope).put("requestOwner", homeOwner)
     private val corePermissions = setOf(
         HealthPermission.getReadPermission(StepsRecord::class),
         HealthPermission.getReadPermission(SleepSessionRecord::class),
@@ -112,7 +116,7 @@ class MainActivity : ComponentActivity() {
     private fun isAuthorizeLink(intent: Intent?): Boolean =
         intent?.action == Intent.ACTION_VIEW &&
         intent.data?.scheme == "runnerpulseconnect" &&
-        intent.data?.host in setOf("authorize", "revoke", "revoke-auto", "status", "sync", "steps", "sleep", "vitals", "home")
+        intent.data?.host in setOf("authorize", "revoke", "revoke-auto", "status", "sync", "steps", "sleep", "vitals", "home", "home-samsung")
 
     // Health Connect manages grants persistently. Do not call revokeAllPermissions():
     // on some Android versions it may terminate this app's process.
@@ -162,6 +166,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleHealthAction(intent: Intent?) {
+        homeScope = if (intent?.data?.host == "home-samsung") "samsung" else "health-connect"
+        homeOwner = intent?.getStringExtra("rp_health_owner") ?: ""
         when (intent?.data?.host) {
             "revoke" -> openHealthPermissionSettings()
             "revoke-auto" -> revokeHealthPermissions()
@@ -169,7 +175,7 @@ class MainActivity : ComponentActivity() {
             "steps" -> syncSteps()
             "sleep" -> syncSleep()
             "vitals" -> syncVitals()
-            "home" -> syncHomeHealth()
+            "home", "home-samsung" -> syncHomeHealth()
             "status" -> returnToProfile()
             "authorize" -> openPermissionScreen()
             else -> openWeb()
@@ -232,7 +238,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun addHomeResult(part: String, data: JSONObject) {
         if (homePending <= 0) return
-        homePayload.put(part, data)
+        homePayload.put(part, tagged(data))
         homePending -= 1
         if (homePending == 0) {
             val target=Intent(this,WebViewLauncherActivity::class.java).apply {
@@ -266,13 +272,14 @@ class MainActivity : ComponentActivity() {
                     val end = if (offset == 0) Instant.now() else day.plusDays(1).atStartOfDay(zone).toInstant()
                     val aggregate = health.aggregate(AggregateRequest(
                         metrics = setOf(StepsRecord.COUNT_TOTAL),
-                        timeRangeFilter = TimeRangeFilter.between(start, end)
+                        timeRangeFilter = TimeRangeFilter.between(start, end),
+                        dataOriginFilter = originFilter()
                     ))
                     val count = aggregate[StepsRecord.COUNT_TOTAL]
                     days.put(JSONObject().put("date", day.toString())
                         .put("steps", if (count == null) JSONObject.NULL else count))
                 }
-                sendStepsResult(JSONObject().put("days", days).put("source", "Health Connect"))
+                sendStepsResult(JSONObject().put("days", days).put("source", if(homeScope=="samsung") "Samsung Health" else "Health Connect"))
             } catch (e: Exception) {
                 sendStepsResult(JSONObject().put("error", "Lettura passi non riuscita: " + e.javaClass.simpleName))
             }
@@ -380,6 +387,7 @@ class MainActivity : ComponentActivity() {
                     val result = health.readRecords(ReadRecordsRequest(
                         SleepSessionRecord::class,
                         TimeRangeFilter.between(today.minusDays(8).atStartOfDay(zone).toInstant(), Instant.now()),
+                        dataOriginFilter = originFilter(),
                         pageSize = 100,
                         pageToken = pageToken
                     ))
@@ -425,7 +433,7 @@ class MainActivity : ComponentActivity() {
                         .put("remSeconds",JSONObject.NULL).put("lightSeconds",JSONObject.NULL)
                         .put("awakeSeconds",JSONObject.NULL).put("sourcePackage",""))
                 }
-                sendNativeHealthResult("healthconnect_sleep", JSONObject().put("days",days).put("source","Health Connect"))
+                sendNativeHealthResult("healthconnect_sleep", JSONObject().put("days",days).put("source",if(homeScope=="samsung") "Samsung Health" else "Health Connect"))
             } catch (e: Exception) {
                 sendNativeHealthResult("healthconnect_sleep", JSONObject().put("error", "Lettura sonno non riuscita: " + e.javaClass.simpleName))
             }
@@ -444,7 +452,7 @@ class MainActivity : ComponentActivity() {
                 if (HealthPermission.getReadPermission(Vo2MaxRecord::class) in granted) {
                     try {
                         val response=health.readRecords(ReadRecordsRequest(Vo2MaxRecord::class,
-                            TimeRangeFilter.between(from,Instant.now()),pageSize=100))
+                            TimeRangeFilter.between(from,Instant.now()),dataOriginFilter=originFilter(),pageSize=100))
                         val record=response.records.maxByOrNull { it.time }
                         if (record != null) {
                             output.put("vo2max",record.vo2MillilitersPerMinuteKilogram)
@@ -456,7 +464,7 @@ class MainActivity : ComponentActivity() {
                 if (HealthPermission.getReadPermission(RestingHeartRateRecord::class) in granted) {
                     try {
                         val response=health.readRecords(ReadRecordsRequest(RestingHeartRateRecord::class,
-                            TimeRangeFilter.between(from,Instant.now()),pageSize=100))
+                            TimeRangeFilter.between(from,Instant.now()),dataOriginFilter=originFilter(),pageSize=100))
                         val record=response.records.maxByOrNull { it.time }
                         if (record != null) {
                             output.put("restingHeartRate",record.beatsPerMinute)

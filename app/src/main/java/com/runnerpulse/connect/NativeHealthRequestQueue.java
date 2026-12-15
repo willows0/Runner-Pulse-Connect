@@ -8,7 +8,7 @@ import java.util.Set;
 /** Pure-Java serialization of Android Health Connect requests (UI thread). */
 final class NativeHealthRequestQueue {
     private static final Set<String> ACTIONS = new HashSet<>(Arrays.asList(
-            "authorize", "revoke", "revoke-auto", "status", "sync", "steps", "sleep", "vitals", "home"));
+            "authorize", "revoke", "revoke-auto", "status", "sync", "steps", "sleep", "vitals", "home", "home-samsung"));
     private final ArrayDeque<String> pending = new ArrayDeque<>();
     private String active;
 
@@ -31,6 +31,7 @@ final class NativeHealthRequestQueue {
     }
 
     synchronized String current() { return active; }
+    synchronized boolean contains(String action) { return action.equals(active) || pending.contains(action); }
 
     private String startNext() {
         if (active != null || pending.isEmpty()) return null;
@@ -43,6 +44,6 @@ final class NativeHealthRequestQueue {
             return "status".equals(active) || "authorize".equals(active)
                     || "revoke".equals(active) || "revoke-auto".equals(active);
         }
-        return active.equals(result);
+        return active.equals(result) || ("home-samsung".equals(active) && "home".equals(result));
     }
 }

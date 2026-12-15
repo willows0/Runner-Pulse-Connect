@@ -297,10 +297,12 @@ public final class WebViewLauncherActivity extends Activity {
     private long lastHealthSleepAt = 0L;
     private long lastHealthVitalsAt = 0L;
     private long lastHealthHomeAt = 0L;
+    private long lastSamsungHomeAt = 0L;
     // Only one native Health Connect activity at a time. Without this queue,
     // concurrent Home / authorization / exercise requests can clear an earlier
     // activity and cancel its lifecycleScope while it is still reading records.
     private final NativeHealthRequestQueue healthQueue = new NativeHealthRequestQueue();
+    private String samsungHealthOwner = "";
     private boolean healthActivityInBackground = false;
 
     private void requestNativeHealth(String action) {
@@ -314,6 +316,7 @@ public final class WebViewLauncherActivity extends Activity {
             Intent intent = new Intent(this, MainActivity.class);
             intent.setAction(Intent.ACTION_VIEW);
             intent.setData(Uri.parse("runnerpulseconnect://" + action));
+            if ("home-samsung".equals(action)) intent.putExtra("rp_health_owner", samsungHealthOwner);
             startActivity(intent);
         } catch (Exception error) {
             android.util.Log.w("RunnerPulseHealth", "Impossibile avviare la lettura: " + action, error);
@@ -336,6 +339,9 @@ public final class WebViewLauncherActivity extends Activity {
         } else if ("steps".equals(kind)) {
             if (lastHealthStepsAt != 0L && now - lastHealthStepsAt < 30000L) return false;
             lastHealthStepsAt = now;
+        } else if ("home-samsung".equals(kind)) {
+            if (lastSamsungHomeAt != 0L && now - lastSamsungHomeAt < 60000L) return false;
+            lastSamsungHomeAt = now;
         } else if ("home".equals(kind)) {
             if (lastHealthHomeAt != 0L && now - lastHealthHomeAt < 60000L) return false;
             lastHealthHomeAt = now;
@@ -634,6 +640,15 @@ public final class WebViewLauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
                     requestNativeHealth("steps");
+                });
+            }
+            @JavascriptInterface public void requestSamsungHomeHealth(String uid) {
+                runOnUiThread(() -> {
+                    if (!coachOrigin() || uid == null || !uid.matches("[A-Za-z0-9_-]{1,128}") || healthQueue.contains("home-samsung")) return;
+                    if (!allowHealthRequest("home-samsung")) return;
+                    samsungHealthOwner = uid;
+                    String next = healthQueue.enqueue("home-samsung");
+                    if (next != null) launchNativeHealth(next);
                 });
             }
             @JavascriptInterface public void requestHomeHealth() {
