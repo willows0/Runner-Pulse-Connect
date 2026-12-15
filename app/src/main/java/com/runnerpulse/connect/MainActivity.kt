@@ -17,6 +17,8 @@ import androidx.health.connect.client.PermissionController
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
+import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.DistanceRecord
@@ -53,7 +55,9 @@ class MainActivity : ComponentActivity() {
     private val optionalPermissions = setOf(
         HealthPermission.getReadPermission(DistanceRecord::class),
         HealthPermission.getReadPermission(Vo2MaxRecord::class),
-        HealthPermission.getReadPermission(RestingHeartRateRecord::class)
+        HealthPermission.getReadPermission(RestingHeartRateRecord::class),
+        HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class),
+        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class)
     )
     private val permissions get() = corePermissions + optionalPermissions
     private val permissionRequest = registerForActivityResult(
@@ -440,6 +444,85 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Daily summaries from the exact selected Samsung data origin. No live stream,
+    // no calorie estimates and no raw second-by-second health samples uploaded.
+    private suspend fun samsungDaily(health: HealthConnectClient, granted: Set<String>): JSONObject {
+        val zone=ZoneId.of("Europe/Rome")
+        val today=LocalDate.now(zone)
+        val start=today.atStartOfDay(zone).toInstant()
+        val end=Instant.now()
+        val output=JSONObject().put("date",today.toString())
+            .put("sourcePackage","com.sec.android.app.shealth")
+            .put("heartAvg",JSONObject.NULL).put("heartMin",JSONObject.NULL)
+            .put("heartMax",JSONObject.NULL).put("hourly",JSONArray())
+            .put("activeKcal",JSONObject.NULL).put("totalKcal",JSONObject.NULL)
+        val activeAllowed=HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class) in granted
+        val totalAllowed=HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class) in granted
+        output.put("activePermission",activeAllowed).put("totalPermission",totalAllowed)
+        if (!end.isAfter(start)) return output
+        val range=TimeRangeFilter.between(start,end)
+        val origins=setOf(DataOrigin("com.sec.android.app.shealth"))
+        if (HealthPermission.getReadPermission(HeartRateRecord::class) in granted) {
+            try {
+                val aggregate=health.aggregate(AggregateRequest(
+                    metrics=setOf(HeartRateRecord.BPM_AVG,HeartRateRecord.BPM_MIN,HeartRateRecord.BPM_MAX),
+                    timeRangeFilter=range,dataOriginFilter=origins))
+                output.put("heartAvg",aggregate[HeartRateRecord.BPM_AVG] ?: JSONObject.NULL)
+                output.put("heartMin",aggregate[HeartRateRecord.BPM_MIN] ?: JSONObject.NULL)
+                output.put("heartMax",aggregate[HeartRateRecord.BPM_MAX] ?: JSONObject.NULL)
+            } catch (_: Exception) { }
+            // Bucket real saved samples into hourly averages; no interpolation.
+            try {
+                val sums=LongArray(24)
+                val counts=IntArray(24)
+                var pageToken: String?=null
+                var pages=0
+                var samples=0
+                var truncated=false
+                do {
+                    val response=health.readRecords(ReadRecordsRequest(HeartRateRecord::class,
+                        range,dataOriginFilter=origins,pageSize=100,pageToken=pageToken))
+                    for (record in response.records) {
+                        if (record.metadata.dataOrigin.packageName!="com.sec.android.app.shealth") continue
+                        for (sample in record.samples) {
+                            if (++samples>100000) { truncated=true; break }
+                            if (sample.time.isBefore(start)||!sample.time.isBefore(end)||sample.beatsPerMinute !in 25L..250L) continue
+                            val hour=sample.time.atZone(zone).hour
+                            sums[hour]+=sample.beatsPerMinute;counts[hour]++
+                        }
+                        if (truncated) break
+                    }
+                    pageToken=response.pageToken;pages++
+                } while (pageToken!=null&&pages<10&&!truncated)
+                if (pageToken==null&&!truncated) {
+                    val hourly=JSONArray()
+                    for (hour in 0..23) {
+                        if(counts[hour]>0) hourly.put(JSONObject().put("hour",hour)
+                            .put("bpm",kotlin.math.round(sums[hour].toDouble()/counts[hour]).toInt()))
+                    }
+                    output.put("hourly",hourly)
+                }
+            } catch (_: Exception) { }
+        }
+        if (activeAllowed) {
+            try {
+                val aggregate=health.aggregate(AggregateRequest(
+                    metrics=setOf(ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL),
+                    timeRangeFilter=range,dataOriginFilter=origins))
+                output.put("activeKcal",aggregate[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories ?: JSONObject.NULL)
+            } catch (_: Exception) { }
+        }
+        if (totalAllowed) {
+            try {
+                val aggregate=health.aggregate(AggregateRequest(
+                    metrics=setOf(TotalCaloriesBurnedRecord.ENERGY_TOTAL),
+                    timeRangeFilter=range,dataOriginFilter=origins))
+                output.put("totalKcal",aggregate[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories ?: JSONObject.NULL)
+            } catch (_: Exception) { }
+        }
+        return output
+    }
+
     private fun syncVitals() {
         val health = client ?: run {
             sendNativeHealthResult("healthconnect_vitals", JSONObject().put("error", "Health Connect non disponibile")); return
@@ -473,6 +556,7 @@ class MainActivity : ComponentActivity() {
                         }
                     } catch (_: Exception) { }
                 }
+                if (homeScope=="samsung") output.put("dailySamsung",samsungDaily(health,granted))
                 sendNativeHealthResult("healthconnect_vitals",output)
             } catch (e: Exception) {
                 sendNativeHealthResult("healthconnect_vitals",JSONObject().put("error", "Lettura parametri non riuscita"))
