@@ -706,13 +706,47 @@ public final class WebViewLauncherActivity extends Activity {
                 if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
                 fileChooserCallback = callback;
                 try {
-                    Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                    picker.addCategory(Intent.CATEGORY_OPENABLE);
-                    picker.setType("*/*");
-                    picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                        "application/octet-stream", "application/zip", "application/x-zip-compressed",
-                        "application/vnd.ant.fit", "application/xml", "text/xml", "*/*"});
-                    startActivityForResult(picker, FILE_CHOOSER_REQUEST);
+                    // Image-only uploads open the system photo library, not the generic file browser.
+                    boolean photosOnly = false;
+                    boolean otherTypes = false;
+                    if (params != null && params.getAcceptTypes() != null) {
+                        for (String value : params.getAcceptTypes()) {
+                            if (value == null) continue;
+                            for (String item : value.split(",")) {
+                                String type = item.trim().toLowerCase(java.util.Locale.ROOT);
+                                if (type.isEmpty()) continue;
+                                if (type.startsWith("image/") || type.matches("\\.(jpe?g|png|webp|heic|heif|avif|bmp|gif)")) photosOnly = true;
+                                else otherTypes = true;
+                            }
+                        }
+                    }
+                    if (photosOnly && !otherTypes && !params.isCaptureEnabled()) {
+                        if (android.os.Build.VERSION.SDK_INT >= 33) {
+                            try {
+                                Intent photos = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES);
+                                photos.setType("image/*");
+                                startActivityForResult(photos, FILE_CHOOSER_REQUEST);
+                                return true;
+                            } catch (android.content.ActivityNotFoundException ignored) {
+                                // Devices without Photo Picker use the image-filtered document chooser.
+                            }
+                        }
+                        Intent photos = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        photos.addCategory(Intent.CATEGORY_OPENABLE);
+                        photos.setType("image/*");
+                        if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                            photos.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        }
+                        startActivityForResult(photos, FILE_CHOOSER_REQUEST);
+                    } else {
+                        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        picker.addCategory(Intent.CATEGORY_OPENABLE);
+                        picker.setType("*/*");
+                        picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                            "application/octet-stream", "application/zip", "application/x-zip-compressed",
+                            "application/vnd.ant.fit", "application/xml", "text/xml", "*/*"});
+                        startActivityForResult(picker, FILE_CHOOSER_REQUEST);
+                    }
                     return true;
                 } catch (Exception e) {
                     fileChooserCallback = null;
