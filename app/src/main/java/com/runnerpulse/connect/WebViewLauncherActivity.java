@@ -40,6 +40,16 @@ import androidx.browser.customtabs.CustomTabsIntent;
 /** Full-screen web shell. Google OAuth cannot be completed inside embedded WebView. */
 public final class WebViewLauncherActivity extends Activity {
     private static final String HOME = "https://runner-pulse-web.onrender.com/";
+    private static final String RESERVE = "https://runner-pulse-avvio-production.up.railway.app/";
+    private String activeHome = RESERVE;
+    private static boolean trustedUrl(String url) {
+        if (url == null) return false;
+        Uri u = Uri.parse(url);
+        return "https".equals(u.getScheme()) && u.getUserInfo()==null &&
+            (u.getPort()==-1 || u.getPort()==443) &&
+            ("runner-pulse-web.onrender.com".equals(u.getHost()) ||
+             "runner-pulse-avvio-production.up.railway.app".equals(u.getHost()));
+    }
     private static boolean officialBrowserLink(Uri uri) {
         if (uri == null) return false;
         String link = uri.toString();
@@ -105,7 +115,7 @@ public final class WebViewLauncherActivity extends Activity {
     private boolean phoneGpsActivityAsked;
     private boolean phoneGpsPrecise(){return ContextCompat.checkSelfPermission(this,android.Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
     private void emitPhoneGpsPermission(String id,boolean allowed){
-        if(id==null||web==null||web.getUrl()==null||!web.getUrl().startsWith(HOME)||isFinishing()||isDestroyed())return;
+        if(id==null||web==null||web.getUrl()==null||!trustedUrl(web.getUrl())||isFinishing()||isDestroyed())return;
         web.evaluateJavascript("window.dispatchEvent(new CustomEvent('runnerpulse:phone-gps-permission',{detail:{id:"+org.json.JSONObject.quote(id)+",allowed:"+allowed+"}}));",null);
     }
     private boolean phoneGpsActivityGranted(){
@@ -148,18 +158,18 @@ public final class WebViewLauncherActivity extends Activity {
     }
     private android.webkit.GeolocationPermissions.Callback weatherLocationCallback;
     private String weatherLocationOrigin;
-    private boolean weatherOrigin(String origin) { return "https://runner-pulse-web.onrender.com".equals(origin) || HOME.equals(origin); }
+    private boolean weatherOrigin(String origin) { return trustedUrl(origin); }
     private void finishWeatherLocation(boolean allowed) { if(weatherLocationCallback!=null){weatherLocationCallback.invoke(weatherLocationOrigin,allowed,false);weatherLocationCallback=null;weatherLocationOrigin=null;} }
     private String coachSpeechId;
     private static final String COACH_VOICE_NAME = "it-it-x-itc-local";
     private long lastCoachSpeech = -2000;
-    private boolean coachOrigin() { return web != null && web.getUrl() != null && web.getUrl().startsWith(HOME) && !isFinishing() && !isDestroyed() && coachForeground; }
+    private boolean coachOrigin() { return web != null && web.getUrl() != null && trustedUrl(web.getUrl()) && !isFinishing() && !isDestroyed() && coachForeground; }
     private void stopCoachTts() {
         coachSpeechId = null;
         if (coachTts != null) try { coachTts.stop(); } catch (Exception ignored) { }
     }
     private void coachSpeechResult(String id, boolean error) {
-        if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+        if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
         String detail = "{\"id\":" + org.json.JSONObject.quote(id) + ",\"error\":" + error + "}";
         web.evaluateJavascript("window.dispatchEvent(new CustomEvent('runnerpulse:native-coach-speech',{detail:"+detail+"}));", null);
     }
@@ -253,7 +263,7 @@ public final class WebViewLauncherActivity extends Activity {
     private boolean startupVisualPending;
     private final Runnable startupRetry = () -> {
         if (web != null && !startupComplete && !startupFailed) {
-            if (startupAttempts >= 8) startupFailure(); else web.loadUrl(HOME);
+            if (startupAttempts >= 8) startupFailure(); else { activeHome = activeHome.equals(HOME) ? RESERVE : HOME; web.loadUrl(activeHome); }
         }
     };
     private void retryStartup() {
@@ -276,7 +286,7 @@ public final class WebViewLauncherActivity extends Activity {
         error.setOnClickListener(v -> {
             startupFailed = false; startupAttempts = 0;
             error.setVisibility(View.GONE); progress.setVisibility(View.VISIBLE);
-            web.loadUrl(HOME);
+            web.loadUrl(activeHome);
         });
     }
     private void dismissSplash() {
@@ -469,7 +479,7 @@ public final class WebViewLauncherActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if(requestCode==COACH_MIC_REQUEST)return;
         if(requestCode==PHONE_GPS_REQUEST){phoneGpsPermissionReady=true;completePhoneGpsPermission();return;}
-        if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME) && !isFinishing());return;}
+        if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && trustedUrl(web.getUrl()) && !isFinishing());return;}
         if (requestCode != PUSH_PERMISSION_REQUEST || !pushPermissionPending) return;
         pushPermissionPending = false;
         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) obtainPushToken(false);
@@ -556,7 +566,7 @@ public final class WebViewLauncherActivity extends Activity {
                 // Only accepts a small, locally rendered PNG. Never reads arbitrary paths.
                 if (encoded == null || encoded.length() > 5_000_000) return;
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     if (SystemClock.elapsedRealtime() - lastActivityShare < 1200) return;
                     lastActivityShare = SystemClock.elapsedRealtime();
                     shareActivityImage(encoded);
@@ -582,7 +592,7 @@ public final class WebViewLauncherActivity extends Activity {
                 runOnUiThread(() -> speakCoachLocal(text,requestId));
             }
             @JavascriptInterface public void stopCoachSpeech() {
-                runOnUiThread(() -> { if (web!=null && web.getUrl()!=null && web.getUrl().startsWith(HOME)) stopCoachTts(); });
+                runOnUiThread(() -> { if (web!=null && web.getUrl()!=null && trustedUrl(web.getUrl())) stopCoachTts(); });
             }
             @JavascriptInterface public void openCoachVoiceSettings(){runOnUiThread(() -> openVoiceSettings());}
             @JavascriptInterface public void startCoachConversation(String id){
@@ -594,51 +604,51 @@ public final class WebViewLauncherActivity extends Activity {
             @JavascriptInterface public void requestSpeechInput() {
                 runOnUiThread(() -> {
                     // Consentito soltanto al sito Runner Pulse caricato via HTTPS.
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     startSpeechInput();
                 });
             }
             @JavascriptInterface public void openTestUpdate(String path) {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     if (path == null || !path.matches("/runner-pulse[.]apk[?]testTicket=[a-f0-9]{64}")) return;
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://runner-pulse-web.onrender.com" + path))); }
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(activeHome.substring(0,activeHome.length()-1) + path))); }
                     catch (Exception ignored) { }
                 });
             }
             @JavascriptInterface public void requestPushToken() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     obtainPushToken(true);
                 });
             }
             @JavascriptInterface public void requestPushStatusToken() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     obtainPushToken(false);
                 });
             }
             @JavascriptInterface public void requestPermissionStatus() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("status");
                 });
             }
             @JavascriptInterface public void requestHealthAuthorization() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("authorize");
                 });
             }
             @JavascriptInterface public void requestHealthRevocation() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("revoke-auto");
                 });
             }
             @JavascriptInterface public void requestSteps() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("steps");
                 });
             }
@@ -653,25 +663,25 @@ public final class WebViewLauncherActivity extends Activity {
             }
             @JavascriptInterface public void requestHomeHealth() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("home");
                 });
             }
             @JavascriptInterface public void requestSleep() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("sleep");
                 });
             }
             @JavascriptInterface public void requestVitals() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("vitals");
                 });
             }
             @JavascriptInterface public void requestExerciseSync() {
                 runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) return;
+                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
                     requestNativeHealth("sync");
                 });
             }
@@ -679,9 +689,9 @@ public final class WebViewLauncherActivity extends Activity {
         // Origin-scoped channel: GPS commands and raw coordinates only in the trusted main frame.
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
             androidx.webkit.WebViewCompat.addWebMessageListener(web,"RunnerPulseGpsNative",
-                java.util.Collections.singleton("https://runner-pulse-web.onrender.com"),
+                new java.util.HashSet<>(java.util.Arrays.asList("https://runner-pulse-web.onrender.com","https://runner-pulse-avvio-production.up.railway.app")),
                 (view,message,sourceOrigin,isMainFrame,reply)-> {
-                    if(!isMainFrame || !("https".equals(sourceOrigin.getScheme())&&"runner-pulse-web.onrender.com".equals(sourceOrigin.getHost())&&(sourceOrigin.getPort()==-1||sourceOrigin.getPort()==443)) || !coachOrigin())return;
+                    if(!isMainFrame || !("https".equals(sourceOrigin.getScheme())&&trustedUrl(sourceOrigin.toString())&&(sourceOrigin.getPort()==-1||sourceOrigin.getPort()==443)) || !coachOrigin())return;
                     String action="",requestId="";
                     try {
                         String raw=message.getData();if(raw==null||raw.length()>1024)return;
@@ -766,7 +776,7 @@ public final class WebViewLauncherActivity extends Activity {
                     return true;
                 }
                 // Play builds receive native updates exclusively through Google Play.
-                if (BuildConfig.PLAY_DISTRIBUTION && "runner-pulse-web.onrender.com".equalsIgnoreCase(uri.getHost()) &&
+                if (BuildConfig.PLAY_DISTRIBUTION && trustedUrl(uri.toString()) &&
                     (UpdatePolicy.DOWNLOAD_PATH.equals(uri.getPath()) || uri.getQueryParameter("appUpdate") != null || uri.getQueryParameter("appUpdateTest") != null)) {
                     android.widget.Toast.makeText(WebViewLauncherActivity.this, "Aggiornamenti disponibili tramite Google Play", android.widget.Toast.LENGTH_SHORT).show();
                     return true;
@@ -790,7 +800,7 @@ public final class WebViewLauncherActivity extends Activity {
                     String state = uri.getQueryParameter("state");
                     if (state != null && state.matches("[A-Za-z0-9_-]{32,128}")) {
                         pendingState = state;
-                        Uri browserUrl = Uri.parse("https://runner-pulse-web.onrender.com/mobile-login.html?state=" + Uri.encode(state));
+                        Uri browserUrl = Uri.parse(activeHome + "mobile-login.html?state=" + Uri.encode(state));
                         try { new CustomTabsIntent.Builder().build().launchUrl(WebViewLauncherActivity.this, browserUrl); }
                         catch (Exception e) { startActivity(new Intent(Intent.ACTION_VIEW, browserUrl)); }
                     }
@@ -815,16 +825,17 @@ public final class WebViewLauncherActivity extends Activity {
                 }
                 if (!"https".equalsIgnoreCase(scheme)) return true;
                 String host = uri.getHost();
-                if (host != null && (host.equals("runner-pulse-web.onrender.com"))) return false;
+                if (trustedUrl(uri.toString())) return false;
                 // Google/Firebase auth must use a real browser; browser cookies are not shared with WebView.
                 try { new CustomTabsIntent.Builder().build().launchUrl(WebViewLauncherActivity.this, uri); }
                 catch (Exception e) { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (trustedUrl(url)) activeHome = url.startsWith(RESERVE) ? RESERVE : HOME;
                 keepGpsScreen(false);
                 stopConversationRecognition();stopCoachTts();
-                if (!startupComplete && !startupFailed && url != null && url.startsWith(HOME)) {
+                if (!startupComplete && !startupFailed && url != null && trustedUrl(url)) {
                     startupGeneration++; startupAttempts++; splashChecks = 0; startupVisualPending = false;
                     handler.removeCallbacks(startupRetry);
                     // A request which never completes also needs a bounded recovery.
@@ -832,7 +843,7 @@ public final class WebViewLauncherActivity extends Activity {
                 }
             }
             @Override public void onPageFinished(WebView view, String url) {
-                if (url != null && url.startsWith(HOME)) {
+                if (url != null && trustedUrl(url)) {
                     checkAppReady(); deliverCalendarResult();
                 }
             }
@@ -854,8 +865,8 @@ public final class WebViewLauncherActivity extends Activity {
         }
         android.webkit.WebBackForwardList restored = state == null ? null : web.restoreState(state);
         if (restored == null || restored.getCurrentItem() == null ||
-            !restored.getCurrentItem().getUrl().startsWith(HOME)) {
-            web.loadUrl(HOME);
+            !trustedUrl(restored.getCurrentItem().getUrl())) {
+            web.loadUrl(activeHome);
         } else {
             handler.postDelayed(() -> { if (!startupComplete) checkAppReady(); }, 500L);
         }
@@ -912,9 +923,9 @@ public final class WebViewLauncherActivity extends Activity {
     @Override protected void onPause() {
         coachForeground=false;
         stopConversationRecognition();
-        if(web!=null&&web.getUrl()!=null&&web.getUrl().startsWith(HOME))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:conversation-stopped'));",null);
+        if(web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl()))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:conversation-stopped'));",null);
         keepGpsScreen(false);
-        if(web!=null&&web.getUrl()!=null&&web.getUrl().startsWith(HOME))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:phone-gps-background'));",null);
+        if(web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl()))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:phone-gps-background'));",null);
         stopCoachTts();
         // Mark only pauses caused while a Health Connect request is active.
         if (healthQueue.current() != null) healthActivityInBackground = true;
@@ -973,7 +984,7 @@ public final class WebViewLauncherActivity extends Activity {
             appUpdateCheck.requestNow(updateDownload);
             return;
         }
-        if (path != null && path.startsWith("/") && !path.startsWith("//")) web.loadUrl(HOME.substring(0, HOME.length()-1) + path);
+        if (path != null && path.startsWith("/") && !path.startsWith("//")) web.loadUrl(activeHome.substring(0, activeHome.length()-1) + path);
     }
     private void receiveHealthCallback(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("healthconnect_result")) return;
@@ -1102,7 +1113,7 @@ public final class WebViewLauncherActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) { if(web!=null)web.saveState(out); out.putString("mobileLoginState",pendingState);out.putString("calendarResult",pendingCalendarResult); super.onSaveInstanceState(out); }
     private void navigateBack() {
         if (backPending || isFinishing() || isDestroyed()) return;
-        if (web == null || web.getUrl() == null || !web.getUrl().startsWith(HOME)) {
+        if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) {
             moveTaskToBack(true); return;
         }
         backPending = true;
