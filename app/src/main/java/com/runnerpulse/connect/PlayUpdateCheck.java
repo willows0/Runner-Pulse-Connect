@@ -42,7 +42,7 @@ final class PlayUpdateCheck {
         this.preferences = activity.getSharedPreferences("rp_play_updates", Activity.MODE_PRIVATE);
     }
 
-    void resume() { foreground = true; schedule(1200L); }
+    void resume() { foreground = true; PlayUpdateNotificationJob.schedule(activity); schedule(1200L); }
     void focus() { schedule(700L); }
     void pause() { foreground = false; handler.removeCallbacks(scheduled); }
     void destroy() {
@@ -80,6 +80,7 @@ final class PlayUpdateCheck {
                 if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE
                         && info.availableVersionCode() > BuildConfig.VERSION_CODE) {
                     pendingVersion = info.availableVersionCode();
+                    PlayUpdateNotificationJob.notifyAvailable(activity, pendingVersion);
                     if (ready()) schedule(0L);
                 } else {
                     pendingVersion = 0;
