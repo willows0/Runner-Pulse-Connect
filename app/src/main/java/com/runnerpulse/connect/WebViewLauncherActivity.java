@@ -394,7 +394,7 @@ public final class WebViewLauncherActivity extends Activity {
         pendingChatMicRequest=null;
         if(request==null)return;
         try{
-            if(granted&&coachOrigin()&&trustedUrl(request.getOrigin().toString()))request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            if(granted&&web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl())&&!isFinishing()&&!isDestroyed()&&trustedUrl(request.getOrigin().toString()))request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
             else request.deny();
         }catch(Exception ignored){}
     }
