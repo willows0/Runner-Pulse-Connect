@@ -505,7 +505,7 @@ public final class WebViewLauncherActivity extends Activity {
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         if (!BuildConfig.PLAY_DISTRIBUTION) appUpdateCheck = new AppUpdateCheck(this, () -> splash == null && healthQueue.current() == null);
         else {
-            try { playUpdateCheck = new PlayUpdateCheck(this, this::safeForPlayUpdate); }
+            try { playUpdateCheck = new PlayUpdateCheck(this); }
             catch (RuntimeException error) { android.util.Log.d("RunnerPulseUpdate", "Play non disponibile", error); }
         }
         if (state != null) {pendingState=state.getString("mobileLoginState");pendingCalendarResult=state.getString("calendarResult");}
