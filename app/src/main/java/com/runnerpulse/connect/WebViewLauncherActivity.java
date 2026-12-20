@@ -20,6 +20,7 @@ import android.view.MotionEvent;
 import android.os.SystemClock;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
+import android.webkit.PermissionRequest;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import java.io.ByteArrayInputStream;
@@ -386,6 +387,17 @@ public final class WebViewLauncherActivity extends Activity {
     }
     // V4.5: explicit foreground-only, one recognition turn at a time.
     private static final int COACH_MIC_REQUEST=8027;
+    private static final int CHAT_MEDIA_MIC_REQUEST=8030;
+    private PermissionRequest pendingChatMicRequest;
+    private void finishChatMicRequest(boolean granted){
+        final PermissionRequest request=pendingChatMicRequest;
+        pendingChatMicRequest=null;
+        if(request==null)return;
+        try{
+            if(granted&&coachOrigin()&&trustedUrl(request.getOrigin().toString()))request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            else request.deny();
+        }catch(Exception ignored){}
+    }
     private android.speech.SpeechRecognizer conversationRecognizer;
     private String conversationRequest;
     private void stopConversationRecognition(){
@@ -478,6 +490,7 @@ public final class WebViewLauncherActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if(requestCode==COACH_MIC_REQUEST)return;
+        if(requestCode==CHAT_MEDIA_MIC_REQUEST){finishChatMicRequest(grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED);return;}
         if(requestCode==PHONE_GPS_REQUEST){phoneGpsPermissionReady=true;completePhoneGpsPermission();return;}
         if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && trustedUrl(web.getUrl()) && !isFinishing());return;}
         if (requestCode != PUSH_PERMISSION_REQUEST || !pushPermissionPending) return;
@@ -704,6 +717,26 @@ public final class WebViewLauncherActivity extends Activity {
         }
 
         web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest request){
+                runOnUiThread(()->{
+                    if(!coachOrigin()||!trustedUrl(request.getOrigin().toString())){
+                        request.deny();return;
+                    }
+                    // Grant microphone capture only. Camera capture and other browser resources remain denied.
+                    boolean audioOnly=request.getResources().length==1 &&
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
+                    if(!audioOnly){request.deny();return;}
+                    if(ContextCompat.checkSelfPermission(WebViewLauncherActivity.this,android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){
+                        request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});return;
+                    }
+                    finishChatMicRequest(false);
+                    pendingChatMicRequest=request;
+                    ActivityCompat.requestPermissions(WebViewLauncherActivity.this,new String[]{android.Manifest.permission.RECORD_AUDIO},CHAT_MEDIA_MIC_REQUEST);
+                });
+            }
+            @Override public void onPermissionRequestCanceled(PermissionRequest request){
+                runOnUiThread(()->{if(pendingChatMicRequest==request)pendingChatMicRequest=null;});
+            }
             @Override public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback callback) {
                 if(!weatherOrigin(origin)||!coachOrigin()){callback.invoke(origin,false,false);return;}
                 if(ContextCompat.checkSelfPermission(WebViewLauncherActivity.this,android.Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED){callback.invoke(origin,true,false);return;}
@@ -922,6 +955,7 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override protected void onPause() {
         coachForeground=false;
+        finishChatMicRequest(false);
         stopConversationRecognition();
         if(web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl()))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:conversation-stopped'));",null);
         keepGpsScreen(false);
@@ -1131,5 +1165,5 @@ public final class WebViewLauncherActivity extends Activity {
         });
     }
     @Override public void onBackPressed() { navigateBack(); }
-    @Override protected void onDestroy() { stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); if (playUpdateCheck != null) playUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { finishChatMicRequest(false);stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); if (playUpdateCheck != null) playUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
