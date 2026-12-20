@@ -54,9 +54,7 @@ public final class PlayUpdateNotificationJob extends JobService {
         if (manager.getNotificationChannel(CHANNEL).getImportance() == NotificationManager.IMPORTANCE_NONE) return;
         SharedPreferences prefs = context.getSharedPreferences("rp_play_update_notices", Context.MODE_PRIVATE);
         if (prefs.getInt("notified_version", 0) >= versionCode) return;
-        String id = context.getPackageName();
-        Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + id));
-        store.setPackage("com.android.vending");
+        Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse(PlayTestLinks.INTERNAL));
         PendingIntent open = PendingIntent.getActivity(context, NOTICE_ID, store,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String body = "È disponibile una nuova versione di Runner Pulse su Google Play. Tocca per aggiornare.";
