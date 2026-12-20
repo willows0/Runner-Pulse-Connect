@@ -955,7 +955,7 @@ public final class WebViewLauncherActivity extends Activity {
     }
     @Override protected void onPause() {
         coachForeground=false;
-        finishChatMicRequest(false);
+        // Keep a pending Android permission dialog alive; the callback validates the foreground origin before granting.
         stopConversationRecognition();
         if(web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl()))web.evaluateJavascript("window.dispatchEvent(new Event('runnerpulse:conversation-stopped'));",null);
         keepGpsScreen(false);
