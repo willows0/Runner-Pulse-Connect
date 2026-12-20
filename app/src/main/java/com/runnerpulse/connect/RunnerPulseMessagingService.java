@@ -4,6 +4,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
@@ -34,6 +35,18 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         boolean update = "app_update".equals(data.get("type"));
         boolean testUpdate = "app_update_test".equals(data.get("type"));
         if (BuildConfig.PLAY_DISTRIBUTION && (update || testUpdate)) return;
+        // Invitation reminders open the tester opt-in page directly, not the invisible public listing.
+        if ("beta_test_link".equals(data.get("type"))) {
+            Intent invite = new Intent(Intent.ACTION_VIEW, Uri.parse(PlayTestLinks.INTERNAL));
+            PendingIntent open = PendingIntent.getActivity(this, 94711, invite,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            NotificationCompat.Builder notification = new NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(R.mipmap.ic_launcher).setContentTitle(title).setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                .setAutoCancel(true).setContentIntent(open);
+            getSystemService(NotificationManager.class).notify(94711, notification.build());
+            return;
+        }
         if (update || testUpdate) {
             try {
                 long offered = Long.parseLong(data.getOrDefault("versionCode", "0"));
