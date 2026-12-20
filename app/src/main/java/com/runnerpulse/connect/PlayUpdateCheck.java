@@ -132,15 +132,11 @@ final class PlayUpdateCheck {
         next.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Color.rgb(194, 206, 218));
     }
     private void openStore() {
-        String id = activity.getPackageName();
-        Intent store = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + id));
-        store.setPackage("com.android.vending");
-        try { activity.startActivity(store); return; }
-        catch (RuntimeException ignored) { }
-        try { activity.startActivity(new Intent(Intent.ACTION_VIEW,
-                Uri.parse("https://play.google.com/store/apps/details?id=" + id))); }
+        // The public store detail page is not visible until the tester joins this track.
+        Intent internalTest = new Intent(Intent.ACTION_VIEW, Uri.parse(PlayTestLinks.INTERNAL));
+        try { activity.startActivity(internalTest); }
         catch (RuntimeException ignored) {
-            Toast.makeText(activity, "Apri Google Play per aggiornare Runner Pulse.", Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, "Apri il link del test interno Runner Pulse con l'account Google abilitato.", Toast.LENGTH_LONG).show();
         }
     }
 }
