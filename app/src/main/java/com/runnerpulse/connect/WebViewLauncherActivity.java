@@ -564,7 +564,7 @@ public final class WebViewLauncherActivity extends Activity {
         error.setTextSize(16);
         error.setPadding(40, 40, 40, 40);
         error.setVisibility(View.GONE);
-        frame.addView(error, new FrameLayout.LayoutParams(-1, -2, android.view.Gravity.CENTER));
+        splash.addView(error, new FrameLayout.LayoutParams(-1, -2, android.view.Gravity.CENTER));
         setContentView(frame);
 
         WebSettings settings = web.getSettings();
