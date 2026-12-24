@@ -289,7 +289,7 @@ public final class WebViewLauncherActivity extends Activity {
         if (web != null) web.stopLoading();
         // Keep the native overlay opaque, even when Render is returning an error page.
         progress.setVisibility(View.GONE);
-        error.setText("Connessione non riuscita. Tocca qui per riprovare.\\nIn alternativa apri Runner Pulse dal browser.");
+        error.setText("Connessione non riuscita. Tocca qui per riprovare.\nIn alternativa apri Runner Pulse dal browser.");
         error.setGravity(android.view.Gravity.CENTER);
         error.setVisibility(View.VISIBLE);
         error.setOnClickListener(v -> {
