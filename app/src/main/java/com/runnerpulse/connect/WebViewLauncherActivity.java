@@ -264,14 +264,22 @@ public final class WebViewLauncherActivity extends Activity {
     private boolean startupVisualPending;
     private final Runnable startupRetry = () -> {
         if (web != null && !startupComplete && !startupFailed) {
-            if (startupAttempts >= 8) startupFailure(); else { activeHome = activeHome.equals(HOME) ? RESERVE : HOME; web.loadUrl(activeHome); }
+            if (startupAttempts >= 4) {
+                startupFailure();
+            } else {
+                // Railway is the primary backend when Render is unavailable.
+                // Try Render only after two unsuccessful Railway loads.
+                activeHome = (startupAttempts == 2) ? HOME : RESERVE;
+                web.stopLoading();
+                web.loadUrl(activeHome);
+            }
         }
     };
     private void retryStartup() {
         if (startupComplete || startupFailed || web == null) return;
         handler.removeCallbacks(startupRetry);
-        if (startupAttempts >= 8) { startupFailure(); return; }
-        handler.postDelayed(startupRetry, Math.min(12000L, 3000L + startupAttempts * 1000L));
+        if (startupAttempts >= 4) { startupFailure(); return; }
+        handler.postDelayed(startupRetry, Math.min(4000L, 1500L + startupAttempts * 500L));
     }
     private void startupFailure() {
         startupFailed = true;
@@ -281,7 +289,7 @@ public final class WebViewLauncherActivity extends Activity {
         if (web != null) web.stopLoading();
         // Keep the native overlay opaque, even when Render is returning an error page.
         progress.setVisibility(View.GONE);
-        error.setText("Runner Pulse non è ancora disponibile. Tocca qui per riprovare.");
+        error.setText("Connessione non riuscita. Tocca qui per riprovare.\\nIn alternativa apri Runner Pulse dal browser.");
         error.setGravity(android.view.Gravity.CENTER);
         error.setVisibility(View.VISIBLE);
         error.setOnClickListener(v -> {
@@ -872,7 +880,7 @@ public final class WebViewLauncherActivity extends Activity {
                     startupGeneration++; startupAttempts++; splashChecks = 0; startupVisualPending = false;
                     handler.removeCallbacks(startupRetry);
                     // A request which never completes also needs a bounded recovery.
-                    handler.postDelayed(startupRetry, 35000L);
+                    handler.postDelayed(startupRetry, 14000L);
                 }
             }
             @Override public void onPageFinished(WebView view, String url) {
@@ -1139,7 +1147,7 @@ public final class WebViewLauncherActivity extends Activity {
                 });
                 return;
             }
-            if (++splashChecks < 12) handler.postDelayed(() -> { if (generation == startupGeneration) checkAppReady(); }, 1000L);
+            if (++splashChecks < 7) handler.postDelayed(() -> { if (generation == startupGeneration) checkAppReady(); }, 1000L);
             else retryStartup();
         });
     }
