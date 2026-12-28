@@ -62,13 +62,14 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             .replaceAll("[\\r\\n\\t\\p{Cntrl}]"," ").trim();
         if(caller.isEmpty())caller="Un amico";
         if(caller.length()>55)caller=caller.substring(0,55);
+        boolean isVideo="video".equals(data.get("callKind"));
         createCallChannel(this);
         PendingIntent open=callIntent(id,"show"),answer=callIntent(id,"answer"),decline=callIntent(id,"decline");
         Person person=new Person.Builder().setName(caller).build();
         NotificationCompat.Builder call=new NotificationCompat.Builder(this,CALL_CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(caller+" ti sta chiamando")
-            .setContentText("Chiamata vocale su Runner Pulse")
+            .setContentTitle(caller+(isVideo?" ti sta videochiamando":" ti sta chiamando"))
+            .setContentText(isVideo?"Videochiamata su Runner Pulse":"Chiamata vocale su Runner Pulse")
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
@@ -85,6 +86,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         screen.setData(Uri.parse("runnerpulse://incoming/"+id));
         screen.putExtra("rp_call_id",id);
         screen.putExtra("rp_caller_name",caller);
+        screen.putExtra("rp_call_kind",isVideo?"video":"audio");
         screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent fullScreen=PendingIntent.getActivity(this,(id+":screen").hashCode(),screen,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
@@ -92,7 +94,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         getSystemService(NotificationManager.class).notify(id.hashCode(),call.build());
         // When the app is already visible, show the full-screen call UI rather
         // than relying on a heads-up notification that Android may suppress.
-        WebViewLauncherActivity.showIncomingCallIfForeground(id, caller);
+        WebViewLauncherActivity.showIncomingCallIfForeground(id, caller, isVideo?"video":"audio");
     }
     @Override public void onNewToken(String token) {
         super.onNewToken(token);
