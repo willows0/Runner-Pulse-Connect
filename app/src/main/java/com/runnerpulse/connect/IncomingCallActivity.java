@@ -26,6 +26,7 @@ public final class IncomingCallActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private String callId = "";
     private String caller = "Un amico";
+    private boolean videoCall=false;
     private final Runnable expire = () -> finish();
 
     public static void dismissIfShowing(String id) {
@@ -121,7 +122,7 @@ public final class IncomingCallActivity extends Activity {
         LinearLayout.LayoutParams nameLayout=new LinearLayout.LayoutParams(-1,-2);
         nameLayout.topMargin=dp(24);
         center.addView(name,nameLayout);
-        TextView status=label("Chiamata vocale in arrivo…",16,0xffcbd9e5,false);
+        TextView status=label(videoCall?"Videochiamata in arrivo…":"Chiamata vocale in arrivo…",16,0xffcbd9e5,false);
         LinearLayout.LayoutParams statusLayout=new LinearLayout.LayoutParams(-1,dp(52));
         center.addView(status,statusLayout);
         root.addView(center,new LinearLayout.LayoutParams(-1,0,2));
@@ -145,12 +146,13 @@ public final class IncomingCallActivity extends Activity {
         // checked again by the authenticated Community API before connecting.
         callId=getIntent().getStringExtra("rp_call_id");
         if (callId == null || !callId.matches("[a-f0-9]{64}")) { finish(); return; }
+        videoCall="video".equals(getIntent().getStringExtra("rp_call_kind"));
         String supplied=getIntent().getStringExtra("rp_caller_name");
         if (supplied != null && !supplied.trim().isEmpty()) caller=supplied.replaceAll("[\\r\\n\\t]", " ").trim();
         if (caller.length()>55) caller=caller.substring(0,55);
         visible=new WeakReference<>(this);
         render();
-        handler.postDelayed(expire, 61000);
+        handler.postDelayed(expire, 31000);
     }
 
     @Override protected void onDestroy() {
