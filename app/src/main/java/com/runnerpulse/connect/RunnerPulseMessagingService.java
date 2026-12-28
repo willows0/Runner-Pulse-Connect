@@ -39,15 +39,20 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
         }
     }
-    private PendingIntent callIntent(String id,String action) {
+    // The full-screen screen and notification actions share one authenticated
+    // entry point. The opaque ID never authorizes a call by itself.
+    static Intent callIntent(android.content.Context context,String id,String action) {
         String path="/index.html?community=1&social=chat&callId="+id+
             ("answer".equals(action)?"&callAction=answer":"decline".equals(action)?"&callAction=decline":"");
-        Intent intent=new Intent(this,WebViewLauncherActivity.class);
+        Intent intent=new Intent(context,WebViewLauncherActivity.class);
         intent.setAction(Intent.ACTION_VIEW);
         intent.setData(Uri.parse("runnerpulse://call/"+id+"/"+action));
         intent.putExtra("runnerpulse_notification_path",path);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        return PendingIntent.getActivity(this,(id+":"+action).hashCode(),intent,
+        return intent;
+    }
+    private PendingIntent callIntent(String id,String action) {
+        return PendingIntent.getActivity(this,(id+":"+action).hashCode(),callIntent(this,id,action),
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
     private void incomingCall(Map<String,String> data){
@@ -72,6 +77,18 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             .setAutoCancel(false)
             .setTimeoutAfter(65000L)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,decline,answer));
+        // Real calls only: Android decides whether to show the lock-screen
+        // activity or an expanded heads-up notification. On Android 14+ this
+        // also depends on the system's full-screen notification permission.
+        Intent screen=new Intent(this,IncomingCallActivity.class);
+        screen.setAction("com.runnerpulse.connect.INCOMING_CALL");
+        screen.setData(Uri.parse("runnerpulse://incoming/"+id));
+        screen.putExtra("rp_call_id",id);
+        screen.putExtra("rp_caller_name",caller);
+        screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent fullScreen=PendingIntent.getActivity(this,(id+":screen").hashCode(),screen,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        call.setFullScreenIntent(fullScreen,true);
         getSystemService(NotificationManager.class).notify(id.hashCode(),call.build());
     }
     @Override public void onNewToken(String token) {
@@ -84,6 +101,15 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return;
         if ("community_call".equals(data.get("type"))) {
             incomingCall(data);
+            return;
+        }
+        if ("community_call_cancel".equals(data.get("type"))) {
+            String id=data.getOrDefault("callId","");
+            if(id.matches("[a-f0-9]{64}")){
+                NotificationManager manager=getSystemService(NotificationManager.class);
+                if(manager!=null)manager.cancel(id.hashCode());
+                IncomingCallActivity.dismissIfShowing(id);
+            }
             return;
         }
         createChannel(this);
