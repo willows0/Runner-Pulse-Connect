@@ -62,15 +62,15 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
     // Called on FirebaseMessagingService's background delivery thread AFTER the
     // notification was posted. The 256-bit capability can only set the server's
     // ringingAt field for this one call; it never answers or reads messages.
-    private void acknowledgeNativeRinging(String id,String capability,long expiresAt){
-        if(!id.matches("[a-f0-9]{64}")||capability==null||!capability.matches("[a-f0-9]{64}"))return;
-        if(expiresAt<=0||expiresAt<=System.currentTimeMillis())return;
+    private Boolean acknowledgeNativeRinging(String id,String capability,long expiresAt){
+        if(!id.matches("[a-f0-9]{64}")||capability==null||!capability.matches("[a-f0-9]{64}"))return null;
+        if(expiresAt<=0||expiresAt<=System.currentTimeMillis())return Boolean.FALSE;
         final String[] hosts={
             "https://runner-pulse-avvio-production.up.railway.app",
             "https://runner-pulse-web.onrender.com"
         };
         for(String host:hosts){
-            if(System.currentTimeMillis()>=expiresAt)return;
+            if(System.currentTimeMillis()>=expiresAt)return Boolean.FALSE;
             HttpURLConnection connection=null;
             try{
                 JSONObject payload=new JSONObject();
@@ -86,12 +86,19 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
                 connection.setRequestProperty("Content-Type","application/json; charset=utf-8");
                 connection.setFixedLengthStreamingMode(body.length);
                 try(java.io.OutputStream stream=connection.getOutputStream()){stream.write(body);}
-                if(connection.getResponseCode()==200)return;
+                if(connection.getResponseCode()==200){
+                    try(java.io.InputStream input=connection.getInputStream()){
+                        byte[] bytes=input.readNBytes(512);
+                        JSONObject response=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
+                        if(response.optBoolean("success",false))return response.optBoolean("acknowledged",false);
+                    }
+                }
             }catch(Exception ignored){
                 // FCM and WebView have independent fallbacks. Never log the
                 // one-use capability, caller ID, or device-specific details.
             }finally{if(connection!=null)connection.disconnect();}
         }
+        return null;
     }
     private void incomingCall(Map<String,String> data){
         String id=data.getOrDefault("callId","");
@@ -145,7 +152,12 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         // A visible WebView sends its usual authenticated ring acknowledgement.
         // This extra acknowledgement covers the OS notification while the app
         // is closed or locked; no microphone is acquired in the background.
-        acknowledgeNativeRinging(id,data.get("ringAckToken"),expiresAt);
+        Boolean confirmed=acknowledgeNativeRinging(id,data.get("ringAckToken"),expiresAt);
+        if(Boolean.FALSE.equals(confirmed)){
+            manager.cancel(id.hashCode());
+            IncomingCallActivity.dismissIfShowing(id);
+            return;
+        }
         // When the app is already visible, show the full-screen call UI rather
         // than relying on a heads-up notification that Android may suppress.
         WebViewLauncherActivity.showIncomingCallIfForeground(id, caller, isVideo?"video":"audio");
