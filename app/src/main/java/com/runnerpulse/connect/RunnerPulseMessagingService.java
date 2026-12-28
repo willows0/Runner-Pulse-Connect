@@ -90,6 +90,9 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         call.setFullScreenIntent(fullScreen,true);
         getSystemService(NotificationManager.class).notify(id.hashCode(),call.build());
+        // When the app is already visible, show the full-screen call UI rather
+        // than relying on a heads-up notification that Android may suppress.
+        WebViewLauncherActivity.showIncomingCallIfForeground(id, caller);
     }
     @Override public void onNewToken(String token) {
         super.onNewToken(token);
