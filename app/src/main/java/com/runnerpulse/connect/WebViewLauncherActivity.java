@@ -45,7 +45,7 @@ public final class WebViewLauncherActivity extends Activity {
     // directly rather than waiting for Android to promote a heads-up banner.
     private static volatile java.lang.ref.WeakReference<WebViewLauncherActivity> visibleForCalls =
             new java.lang.ref.WeakReference<>(null);
-    static boolean showIncomingCallIfForeground(String id, String caller) {
+    static boolean showIncomingCallIfForeground(String id, String caller, String kind) {
         WebViewLauncherActivity activity = visibleForCalls.get();
         if (activity == null || !id.matches("[a-f0-9]{64}")) return false;
         activity.runOnUiThread(() -> {
@@ -56,6 +56,7 @@ public final class WebViewLauncherActivity extends Activity {
             screen.setData(Uri.parse("runnerpulse://incoming/" + id));
             screen.putExtra("rp_call_id", id);
             screen.putExtra("rp_caller_name", caller);
+            screen.putExtra("rp_call_kind", "video".equals(kind)?"video":"audio");
             activity.startActivity(screen);
         });
         return true;
