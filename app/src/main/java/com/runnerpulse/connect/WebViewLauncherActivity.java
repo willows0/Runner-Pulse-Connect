@@ -397,12 +397,45 @@ public final class WebViewLauncherActivity extends Activity {
     private static final int COACH_MIC_REQUEST=8027;
     private static final int CHAT_MEDIA_MIC_REQUEST=8030;
     private PermissionRequest pendingChatMicRequest;
+    // R563: audio-mode routing for WebRTC is only active while a call is running.
+    // Microphone permissions remain opt-in and restricted to a trusted main frame.
+    private android.media.AudioManager communityAudioManager;
+    private int communityPreviousAudioMode=android.media.AudioManager.MODE_NORMAL;
+    private boolean communityCallAudioPrepared=false;
+    private void prepareCommunityAudio(boolean calling){
+        stopConversationRecognition();
+        stopCoachTts();
+        if(!calling)return;
+        try{
+            android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+            if(am==null)return;
+            if(!communityCallAudioPrepared){
+                communityPreviousAudioMode=am.getMode();
+                communityCallAudioPrepared=true;
+                communityAudioManager=am;
+            }
+            am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+        }catch(RuntimeException err){
+            android.util.Log.w("RunnerPulseAudio","Android audio routing unavailable",err);
+        }
+    }
+    private void finishCommunityAudio(){
+        if(!communityCallAudioPrepared)return;
+        communityCallAudioPrepared=false;
+        try{
+            if(communityAudioManager!=null)communityAudioManager.setMode(communityPreviousAudioMode);
+        }catch(RuntimeException err){
+            android.util.Log.w("RunnerPulseAudio","Audio mode restore unavailable",err);
+        }finally{
+            communityAudioManager=null;
+        }
+    }
     private void finishChatMicRequest(boolean granted){
         final PermissionRequest request=pendingChatMicRequest;
         pendingChatMicRequest=null;
         if(request==null)return;
         try{
-            if(granted&&web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl())&&!isFinishing()&&!isDestroyed()&&trustedUrl(request.getOrigin().toString()))request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+            if(granted&&web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl())&&!isFinishing()&&!isDestroyed()&&trustedUrl(request.getOrigin().toString())){prepareCommunityAudio(false);request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});}
             else request.deny();
         }catch(Exception ignored){}
     }
@@ -572,6 +605,8 @@ public final class WebViewLauncherActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setGeolocationEnabled(true);
         settings.setDatabaseEnabled(true);
+        // WebRTC remote audio may need to play after a user has accepted a call.
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setAllowFileAccess(false);
         // Android document picker returns content:// URIs, not file:// paths.
@@ -707,6 +742,37 @@ public final class WebViewLauncherActivity extends Activity {
                 });
             }
         }, "RunnerPulseHealthNative");
+        // R563: origin-scoped control channel (no audio samples or recording data).
+        // Android Chromium sometimes fails to select the communication input
+        // unless its host prepares MODE_IN_COMMUNICATION before WebRTC capture.
+        if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            androidx.webkit.WebViewCompat.addWebMessageListener(web,"RunnerPulseAudioNative",
+                new java.util.HashSet<>(java.util.Arrays.asList("https://runner-pulse-web.onrender.com","https://runner-pulse-avvio-production.up.railway.app")),
+                (view,message,sourceOrigin,isMainFrame,reply)->{
+                    if(!isMainFrame||!"https".equals(sourceOrigin.getScheme())||!trustedUrl(sourceOrigin.toString())||!coachOrigin())return;
+                    final String raw=message.getData();
+                    if(raw==null||raw.length()>256)return;
+                    try{
+                        JSONObject q=new JSONObject(raw);
+                        String action=q.optString("action"),requestId=q.optString("requestId");
+                        if(!requestId.matches("[0-9a-zA-Z-]{1,48}")||
+                            !("prepare".equals(action)||"release".equals(action)))return;
+                        final boolean isCall="call".equals(q.optString("mode"));
+                        if(!("record".equals(q.optString("mode"))||isCall))return;
+                        runOnUiThread(()->{
+                            if(!coachOrigin())return;
+                            try{
+                                if("prepare".equals(action))prepareCommunityAudio(isCall);
+                                else finishCommunityAudio();
+                                JSONObject result=new JSONObject().put("requestId",requestId).put("ok",true);
+                                reply.postMessage(result.toString());
+                            }catch(Exception err){
+                                android.util.Log.w("RunnerPulseAudio","Native audio preparation unsuccessful",err);
+                            }
+                        });
+                    }catch(Exception ignored){}
+                });
+        }
         // Origin-scoped channel: GPS commands and raw coordinates only in the trusted main frame.
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
             androidx.webkit.WebViewCompat.addWebMessageListener(web,"RunnerPulseGpsNative",
@@ -735,6 +801,7 @@ public final class WebViewLauncherActivity extends Activity {
                         PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
                     if(!audioOnly){request.deny();return;}
                     if(ContextCompat.checkSelfPermission(WebViewLauncherActivity.this,android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){
+                        prepareCommunityAudio(false);
                         request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});return;
                     }
                     finishChatMicRequest(false);
@@ -1173,5 +1240,5 @@ public final class WebViewLauncherActivity extends Activity {
         });
     }
     @Override public void onBackPressed() { navigateBack(); }
-    @Override protected void onDestroy() { finishChatMicRequest(false);stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); if (playUpdateCheck != null) playUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
+    @Override protected void onDestroy() { finishCommunityAudio();finishChatMicRequest(false);stopConversationRecognition();finishWeatherLocation(false);stopCoachTts();coachTtsReady=false;if(coachTts!=null){coachTts.shutdown();coachTts=null;} if (appUpdateCheck != null) appUpdateCheck.destroy(); if (playUpdateCheck != null) playUpdateCheck.destroy(); handler.removeCallbacksAndMessages(null); if (fileChooserCallback != null) { fileChooserCallback.onReceiveValue(null); fileChooserCallback = null; } if (web != null) { web.destroy(); web = null; } super.onDestroy(); }
 }
