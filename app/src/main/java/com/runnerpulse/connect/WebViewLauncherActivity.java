@@ -1170,7 +1170,25 @@ public final class WebViewLauncherActivity extends Activity {
                     }
                 }
             }catch(RuntimeException ignored){}
-            web.loadUrl(activeHome.substring(0, activeHome.length()-1) + path);
+            final String nextUrl=activeHome.substring(0,activeHome.length()-1)+path;
+            // Keep the existing WebRTC/microphone state alive when the user
+            // answers from the full-screen Android incoming-call Activity.
+            // If the web page is not ready, fall back to the original deep link.
+            Uri link=Uri.parse("https://runner-pulse-web.onrender.com"+path);
+            String callId=link.getQueryParameter("callId");
+            if(callId!=null&&callId.matches("[a-f0-9]{64}")&&startupComplete&&
+                    web.getUrl()!=null&&trustedUrl(web.getUrl())){
+                String requested=link.getQueryParameter("callAction");
+                final String action="answer".equals(requested)||"decline".equals(requested)?requested:"show";
+                final String javascript="Boolean(window.rpCommunityReceiveCallIntent && window.rpCommunityReceiveCallIntent("+
+                    JSONObject.quote(callId)+","+JSONObject.quote(action)+"))";
+                web.post(()->{
+                    if(web==null)return;
+                    web.evaluateJavascript(javascript,result->{
+                        if(!"true".equals(result)&&web!=null)web.loadUrl(nextUrl);
+                    });
+                });
+            }else web.loadUrl(nextUrl);
         }
     }
     private void receiveHealthCallback(Intent intent) {
