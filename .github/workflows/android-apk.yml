@@ -1,6 +1,11 @@
 name: Compila Runner Pulse Connect APK
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - 'app/src/main/**'
+      - 'app/build.gradle'
+      - '.github/workflows/android-apk.yml'
   push:
     branches: [main]
 permissions:
