@@ -40,6 +40,25 @@ import androidx.browser.customtabs.CustomTabsIntent;
 
 /** Full-screen web shell. Google OAuth cannot be completed inside embedded WebView. */
 public final class WebViewLauncherActivity extends Activity {
+    // When Runner Pulse is actually visible, open the real incoming call screen
+    // directly rather than waiting for Android to promote a heads-up banner.
+    private static volatile java.lang.ref.WeakReference<WebViewLauncherActivity> visibleForCalls =
+            new java.lang.ref.WeakReference<>(null);
+    static boolean showIncomingCallIfForeground(String id, String caller) {
+        WebViewLauncherActivity activity = visibleForCalls.get();
+        if (activity == null || !id.matches("[a-f0-9]{64}")) return false;
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed() ||
+                    visibleForCalls.get() != activity) return;
+            Intent screen = new Intent(activity, IncomingCallActivity.class);
+            screen.setAction("com.runnerpulse.connect.INCOMING_CALL");
+            screen.setData(Uri.parse("runnerpulse://incoming/" + id));
+            screen.putExtra("rp_call_id", id);
+            screen.putExtra("rp_caller_name", caller);
+            activity.startActivity(screen);
+        });
+        return true;
+    }
     private static final String HOME = "https://runner-pulse-web.onrender.com/";
     private static final String RESERVE = "https://runner-pulse-avvio-production.up.railway.app/";
     private String activeHome = RESERVE;
@@ -1029,6 +1048,7 @@ public final class WebViewLauncherActivity extends Activity {
         receiveNotificationTap(intent);
     }
     @Override protected void onPause() {
+        if (visibleForCalls.get() == this) visibleForCalls.clear();
         coachForeground=false;
         // Keep a pending Android permission dialog alive; the callback validates the foreground origin before granting.
         stopConversationRecognition();
@@ -1045,6 +1065,7 @@ public final class WebViewLauncherActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        visibleForCalls = new java.lang.ref.WeakReference<>(this);
         coachForeground=true;
         completePhoneGpsPermission();
         if(refreshTtsOnResume){refreshTtsOnResume=false;coachTtsReady=false;if(coachTts!=null)coachTts.shutdown();initCoachTts();}
