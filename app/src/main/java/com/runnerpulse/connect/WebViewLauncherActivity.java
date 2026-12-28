@@ -429,6 +429,7 @@ public final class WebViewLauncherActivity extends Activity {
     // cannot control the real sensor or safely fake a black screen in CSS.
     private PowerManager.WakeLock communityProximityLock;
     private boolean communityProximityEnabled=false;
+    private android.media.AudioManager.OnCommunicationDeviceChangedListener communityDeviceListener;
     private void setCommunityProximity(boolean enabled) {
         if(!enabled) {
             communityProximityEnabled=false;
@@ -439,6 +440,21 @@ public final class WebViewLauncherActivity extends Activity {
             return;
         }
         if(!communityCallAudioPrepared)return;
+        // Never black out the screen while audio is routed to a speaker,
+        // wired headset or Bluetooth, even if an old WebRTC event races.
+        android.media.AudioManager routed=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+        if(routed!=null) {
+            if(Build.VERSION.SDK_INT>=31) {
+                android.media.AudioDeviceInfo device=routed.getCommunicationDevice();
+                if(device!=null&&device.getType()!=android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                    setCommunityProximity(false);
+                    return;
+                }
+            }else if(routed.isSpeakerphoneOn()||routed.isBluetoothScoOn()||routed.isWiredHeadsetOn()) {
+                setCommunityProximity(false);
+                return;
+            }
+        }
         try {
             PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);
             if(power==null||!power.isWakeLockLevelSupported(0x00000020))return;
@@ -493,6 +509,14 @@ public final class WebViewLauncherActivity extends Activity {
                 communityAudioManager=am;
             }
             am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+            if(Build.VERSION.SDK_INT>=31&&communityDeviceListener==null) {
+                communityDeviceListener=device->{
+                    if(communityProximityEnabled&&device!=null&&
+                       device.getType()!=android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                        setCommunityProximity(false);
+                };
+                am.addOnCommunicationDeviceChangedListener(getMainExecutor(),communityDeviceListener);
+            }
         }catch(RuntimeException err){
             android.util.Log.w("RunnerPulseAudio","Android audio routing unavailable",err);
         }
@@ -503,6 +527,10 @@ public final class WebViewLauncherActivity extends Activity {
         communityCallAudioPrepared=false;
         try{
             if(communityAudioManager!=null){
+                if(Build.VERSION.SDK_INT>=31&&communityDeviceListener!=null) {
+                    communityAudioManager.removeOnCommunicationDeviceChangedListener(communityDeviceListener);
+                    communityDeviceListener=null;
+                }
                 if(Build.VERSION.SDK_INT>=31)communityAudioManager.clearCommunicationDevice();
                 else communityAudioManager.setSpeakerphoneOn(communityPreviousSpeakerphone);
                 communityAudioManager.setMode(communityPreviousAudioMode);
