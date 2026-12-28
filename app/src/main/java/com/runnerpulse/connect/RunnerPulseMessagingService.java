@@ -153,18 +153,16 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         if(channel!=null&&channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return;
         if(expiresAt>0&&expiresAt<=System.currentTimeMillis())return;
         manager.notify(id.hashCode(),call.build());
-        // A visible WebView sends its usual authenticated ring acknowledgement.
-        // This extra acknowledgement covers the OS notification while the app
-        // is closed or locked; no microphone is acquired in the background.
+        // Draw the call screen immediately. A network acknowledgement must not
+        // delay the visible incoming-call UI on a slow mobile connection.
+        WebViewLauncherActivity.showIncomingCallIfForeground(id, caller, isVideo?"video":"audio");
+        // The FCM capability only confirms display of an OS invitation; it
+        // cannot answer the call or access any personal data.
         Boolean confirmed=acknowledgeNativeRinging(id,data.get("ringAckToken"),expiresAt);
         if(Boolean.FALSE.equals(confirmed)){
             manager.cancel(id.hashCode());
             IncomingCallActivity.dismissIfShowing(id);
-            return;
         }
-        // When the app is already visible, show the full-screen call UI rather
-        // than relying on a heads-up notification that Android may suppress.
-        WebViewLauncherActivity.showIncomingCallIfForeground(id, caller, isVideo?"video":"audio");
     }
     @Override public void onNewToken(String token) {
         super.onNewToken(token);
