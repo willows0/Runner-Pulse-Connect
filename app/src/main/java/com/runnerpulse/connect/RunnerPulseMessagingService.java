@@ -7,6 +7,9 @@ import android.content.Intent;
 import android.net.Uri;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import androidx.core.app.Person;
 import androidx.core.app.NotificationCompat;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
@@ -14,12 +17,62 @@ import java.util.Map;
 
 public final class RunnerPulseMessagingService extends FirebaseMessagingService {
     static final String CHANNEL = "runnerpulse_coach";
+    static final String CALL_CHANNEL = "runnerpulse_voice_calls_v1";
     static void createChannel(android.content.Context context) {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel = new NotificationChannel(CHANNEL, "Notifiche Coach", NotificationManager.IMPORTANCE_DEFAULT);
             channel.setDescription("Resoconti e analisi del Coach Runner Pulse");
             context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
         }
+    }
+    // Incoming calls have their own high-priority notification channel. It
+    // uses an ordinary call-style notification; no restricted full-screen or
+    // background microphone permissions are needed.
+    static void createCallChannel(android.content.Context context) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel=new NotificationChannel(CALL_CHANNEL,
+                "Chiamate Runner Pulse",NotificationManager.IMPORTANCE_HIGH);
+            channel.setDescription("Chiamate vocali in arrivo dagli amici della Community");
+            channel.enableVibration(true);
+            channel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build());
+            context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        }
+    }
+    private PendingIntent callIntent(String id,String action) {
+        String path="/index.html?community=1&social=chat&callId="+id+
+            ("answer".equals(action)?"&callAction=answer":"decline".equals(action)?"&callAction=decline":"");
+        Intent intent=new Intent(this,WebViewLauncherActivity.class);
+        intent.setAction(Intent.ACTION_VIEW);
+        intent.setData(Uri.parse("runnerpulse://call/"+id+"/"+action));
+        intent.putExtra("runnerpulse_notification_path",path);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(this,(id+":"+action).hashCode(),intent,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
+    private void incomingCall(Map<String,String> data){
+        String id=data.getOrDefault("callId","");
+        if(!id.matches("[a-f0-9]{64}"))return;
+        String caller=data.getOrDefault("callerName","Un amico")
+            .replaceAll("[\\r\\n\\t\\p{Cntrl}]"," ").trim();
+        if(caller.isEmpty())caller="Un amico";
+        if(caller.length()>55)caller=caller.substring(0,55);
+        createCallChannel(this);
+        PendingIntent open=callIntent(id,"show"),answer=callIntent(id,"answer"),decline=callIntent(id,"decline");
+        Person person=new Person.Builder().setName(caller).build();
+        NotificationCompat.Builder call=new NotificationCompat.Builder(this,CALL_CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(caller+" ti sta chiamando")
+            .setContentText("Chiamata vocale su Runner Pulse")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .setAutoCancel(false)
+            .setTimeoutAfter(65000L)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,decline,answer));
+        getSystemService(NotificationManager.class).notify(id.hashCode(),call.build());
     }
     @Override public void onNewToken(String token) {
         super.onNewToken(token);
@@ -29,6 +82,10 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         Map<String,String> data = message.getData();
         if (data == null || data.isEmpty()) return;
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return;
+        if ("community_call".equals(data.get("type"))) {
+            incomingCall(data);
+            return;
+        }
         createChannel(this);
         String title = data.getOrDefault("title", "Runner Pulse · Coach AI");
         String body = data.getOrDefault("body", "Hai un nuovo messaggio dal Coach.");
