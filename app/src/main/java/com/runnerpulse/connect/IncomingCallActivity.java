@@ -152,7 +152,13 @@ public final class IncomingCallActivity extends Activity {
         if (caller.length()>55) caller=caller.substring(0,55);
         visible=new WeakReference<>(this);
         render();
-        handler.postDelayed(expire, 31000);
+        final long expiresAt=getIntent().getLongExtra("rp_call_expires_at",0L);
+        if(expiresAt>0L&&expiresAt<=System.currentTimeMillis()){
+            cancelNotification();finish();return;
+        }
+        final long remaining=expiresAt>0L?
+            Math.max(1000L,Math.min(31000L,expiresAt-System.currentTimeMillis()+1000L)):31000L;
+        handler.postDelayed(expire,remaining);
     }
 
     @Override protected void onDestroy() {
