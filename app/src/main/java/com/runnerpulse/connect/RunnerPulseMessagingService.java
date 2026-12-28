@@ -63,6 +63,12 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         if(caller.isEmpty())caller="Un amico";
         if(caller.length()>55)caller=caller.substring(0,55);
         boolean isVideo="video".equals(data.get("callKind"));
+        long expiresAt=0L;
+        try{expiresAt=Long.parseLong(data.getOrDefault("callExpiresAt","0"));}
+        catch(NumberFormatException ignored){}
+        if(expiresAt>0L&&expiresAt<=System.currentTimeMillis())return;
+        final long remaining=expiresAt>0L?
+            Math.max(1000L,Math.min(32000L,expiresAt-System.currentTimeMillis()+1000L)):32000L;
         createCallChannel(this);
         PendingIntent open=callIntent(id,"show"),answer=callIntent(id,"answer"),decline=callIntent(id,"decline");
         Person person=new Person.Builder().setName(caller).build();
@@ -76,7 +82,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .setAutoCancel(false)
-            .setTimeoutAfter(32000L)
+            .setTimeoutAfter(remaining)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,decline,answer));
         // Real calls only: Android decides whether to show the lock-screen
         // activity or an expanded heads-up notification. On Android 14+ this
@@ -87,6 +93,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         screen.putExtra("rp_call_id",id);
         screen.putExtra("rp_caller_name",caller);
         screen.putExtra("rp_call_kind",isVideo?"video":"audio");
+        screen.putExtra("rp_call_expires_at",expiresAt);
         screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent fullScreen=PendingIntent.getActivity(this,(id+":screen").hashCode(),screen,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
