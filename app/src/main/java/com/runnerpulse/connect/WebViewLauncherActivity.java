@@ -421,6 +421,36 @@ public final class WebViewLauncherActivity extends Activity {
     private android.media.AudioManager communityAudioManager;
     private int communityPreviousAudioMode=android.media.AudioManager.MODE_NORMAL;
     private boolean communityCallAudioPrepared=false;
+    private boolean communityPreviousSpeakerphone=false;
+    private org.json.JSONObject inspectCommunityAudio() throws org.json.JSONException {
+        android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+        org.json.JSONObject state=new org.json.JSONObject();
+        state.put("micGranted",ContextCompat.checkSelfPermission(this,android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED);
+        state.put("micMuted",am!=null&&am.isMicrophoneMute());
+        state.put("callMode",am!=null&&am.getMode()==android.media.AudioManager.MODE_IN_COMMUNICATION);
+        state.put("prepared",communityCallAudioPrepared);
+        state.put("voiceVolume",am==null?-1:am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL));
+        state.put("mediaVolume",am==null?-1:am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC));
+        return state;
+    }
+    private boolean routeCommunityAudio(String device){
+        if(!communityCallAudioPrepared)return false;
+        android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+        if(am==null||!("speaker".equals(device)||"earpiece".equals(device)))return false;
+        try{
+            if(Build.VERSION.SDK_INT>=31){
+                final int type="speaker".equals(device)?android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+                for(android.media.AudioDeviceInfo item:am.getAvailableCommunicationDevices())
+                    if(item.getType()==type)return am.setCommunicationDevice(item);
+                return false;
+            }
+            am.setSpeakerphoneOn("speaker".equals(device));
+            return true;
+        }catch(RuntimeException err){
+            android.util.Log.w("RunnerPulseAudio","Unable to route communication audio",err);
+            return false;
+        }
+    }
     private void prepareCommunityAudio(boolean calling){
         stopConversationRecognition();
         stopCoachTts();
@@ -430,6 +460,7 @@ public final class WebViewLauncherActivity extends Activity {
             if(am==null)return;
             if(!communityCallAudioPrepared){
                 communityPreviousAudioMode=am.getMode();
+                communityPreviousSpeakerphone=am.isSpeakerphoneOn();
                 communityCallAudioPrepared=true;
                 communityAudioManager=am;
             }
@@ -442,7 +473,11 @@ public final class WebViewLauncherActivity extends Activity {
         if(!communityCallAudioPrepared)return;
         communityCallAudioPrepared=false;
         try{
-            if(communityAudioManager!=null)communityAudioManager.setMode(communityPreviousAudioMode);
+            if(communityAudioManager!=null){
+                if(Build.VERSION.SDK_INT>=31)communityAudioManager.clearCommunicationDevice();
+                else communityAudioManager.setSpeakerphoneOn(communityPreviousSpeakerphone);
+                communityAudioManager.setMode(communityPreviousAudioMode);
+            }
         }catch(RuntimeException err){
             android.util.Log.w("RunnerPulseAudio","Audio mode restore unavailable",err);
         }finally{
@@ -775,15 +810,22 @@ public final class WebViewLauncherActivity extends Activity {
                         JSONObject q=new JSONObject(raw);
                         String action=q.optString("action"),requestId=q.optString("requestId");
                         if(!requestId.matches("[0-9a-zA-Z-]{1,48}")||
-                            !("prepare".equals(action)||"release".equals(action)))return;
+                            !java.util.Arrays.asList("prepare","release","inspect","route").contains(action))return;
                         final boolean isCall="call".equals(q.optString("mode"));
                         if(!("record".equals(q.optString("mode"))||isCall))return;
                         runOnUiThread(()->{
                             if(!coachOrigin())return;
                             try{
-                                if("prepare".equals(action))prepareCommunityAudio(isCall);
-                                else finishCommunityAudio();
-                                JSONObject result=new JSONObject().put("requestId",requestId).put("ok",true);
+                                JSONObject result=new JSONObject().put("requestId",requestId);
+                                if("prepare".equals(action)){prepareCommunityAudio(isCall);result.put("ok",true);}
+                                else if("release".equals(action)){finishCommunityAudio();result.put("ok",true);}
+                                else if("inspect".equals(action)){
+                                    if(!isCall)return;
+                                    result=inspectCommunityAudio().put("requestId",requestId).put("ok",true);
+                                }else{
+                                    if(!isCall)return;
+                                    result.put("ok",routeCommunityAudio(q.optString("device")));
+                                }
                                 reply.postMessage(result.toString());
                             }catch(Exception err){
                                 android.util.Log.w("RunnerPulseAudio","Native audio preparation unsuccessful",err);
