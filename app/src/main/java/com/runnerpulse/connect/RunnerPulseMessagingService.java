@@ -76,7 +76,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .setAutoCancel(false)
-            .setTimeoutAfter(65000L)
+            .setTimeoutAfter(32000L)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,decline,answer));
         // Real calls only: Android decides whether to show the lock-screen
         // activity or an expanded heads-up notification. On Android 14+ this
