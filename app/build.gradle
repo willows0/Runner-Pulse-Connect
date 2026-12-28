@@ -18,8 +18,8 @@ android {
         applicationId 'com.runnerpulse.connect'
         minSdk 28
         targetSdk 36
-        versionCode 64
-        versionName '6.4'
+        versionCode 65
+        versionName '6.5'
     }
 
     compileOptions {
