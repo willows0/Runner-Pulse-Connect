@@ -88,8 +88,12 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
                 try(java.io.OutputStream stream=connection.getOutputStream()){stream.write(body);}
                 if(connection.getResponseCode()==200){
                     try(java.io.InputStream input=connection.getInputStream()){
-                        byte[] bytes=input.readNBytes(512);
-                        JSONObject response=new JSONObject(new String(bytes,StandardCharsets.UTF_8));
+                        java.io.ByteArrayOutputStream buffer=new java.io.ByteArrayOutputStream();
+                        byte[] chunk=new byte[128];
+                        int n;
+                        while(buffer.size()<512&&(n=input.read(chunk))!=-1)
+                            buffer.write(chunk,0,Math.min(n,512-buffer.size()));
+                        JSONObject response=new JSONObject(new String(buffer.toByteArray(),StandardCharsets.UTF_8));
                         if(response.optBoolean("success",false))return response.optBoolean("acknowledged",false);
                     }
                 }
