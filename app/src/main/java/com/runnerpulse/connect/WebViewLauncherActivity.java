@@ -1093,7 +1093,22 @@ public final class WebViewLauncherActivity extends Activity {
             appUpdateCheck.requestNow(updateDownload);
             return;
         }
-        if (path != null && path.startsWith("/") && !path.startsWith("//")) web.loadUrl(activeHome.substring(0, activeHome.length()-1) + path);
+        if (path != null && path.startsWith("/") && !path.startsWith("//")) {
+            // Call notifications identify an invitation, not an authorization:
+            // the authenticated Community API always verifies the active ring.
+            try {
+                Uri callUrl=Uri.parse("https://runner-pulse-web.onrender.com"+path);
+                if ("/index.html".equals(callUrl.getPath()) &&
+                    "1".equals(callUrl.getQueryParameter("community"))) {
+                    String callId=callUrl.getQueryParameter("callId");
+                    if(callId!=null&&callId.matches("[a-f0-9]{64}")){
+                        android.app.NotificationManager manager=getSystemService(android.app.NotificationManager.class);
+                        if(manager!=null)manager.cancel(callId.hashCode());
+                    }
+                }
+            }catch(RuntimeException ignored){}
+            web.loadUrl(activeHome.substring(0, activeHome.length()-1) + path);
+        }
     }
     private void receiveHealthCallback(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("healthconnect_result")) return;
