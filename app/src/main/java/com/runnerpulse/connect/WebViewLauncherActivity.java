@@ -61,6 +61,26 @@ public final class WebViewLauncherActivity extends Activity {
         });
         return true;
     }
+    static boolean showIncomingGroupCallIfForeground(String id, String group, String groupName,
+                                                     String caller, String kind, long expiresAt) {
+        WebViewLauncherActivity activity = visibleForCalls.get();
+        if (activity == null || !id.matches("[a-f0-9]{64}") || !group.matches("[a-f0-9]{64}")) return false;
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || activity.isDestroyed() ||
+                    visibleForCalls.get() != activity) return;
+            Intent screen = new Intent(activity, IncomingCallActivity.class);
+            screen.setAction("com.runnerpulse.connect.INCOMING_GROUP_CALL");
+            screen.setData(Uri.parse("runnerpulse://incoming-group/" + id));
+            screen.putExtra("rp_call_id",id);
+            screen.putExtra("rp_group_id",group);
+            screen.putExtra("rp_group_name",groupName);
+            screen.putExtra("rp_caller_name",caller);
+            screen.putExtra("rp_call_kind","video".equals(kind)?"video":"audio");
+            screen.putExtra("rp_call_expires_at",expiresAt);
+            activity.startActivity(screen);
+        });
+        return true;
+    }
     private static final String HOME = "https://runner-pulse-web.onrender.com/";
     private static final String RESERVE = "https://runner-pulse-avvio-production.up.railway.app/";
     private String activeHome = RESERVE;
@@ -1235,6 +1255,7 @@ public final class WebViewLauncherActivity extends Activity {
                 if ("/index.html".equals(callUrl.getPath()) &&
                     "1".equals(callUrl.getQueryParameter("community"))) {
                     String callId=callUrl.getQueryParameter("callId");
+                    if(callId==null)callId=callUrl.getQueryParameter("groupCallId");
                     if(callId!=null&&callId.matches("[a-f0-9]{64}")){
                         android.app.NotificationManager manager=getSystemService(android.app.NotificationManager.class);
                         if(manager!=null)manager.cancel(callId.hashCode());
@@ -1246,6 +1267,21 @@ public final class WebViewLauncherActivity extends Activity {
             // answers from the full-screen Android incoming-call Activity.
             // If the web page is not ready, fall back to the original deep link.
             Uri link=Uri.parse("https://runner-pulse-web.onrender.com"+path);
+            String groupId=link.getQueryParameter("group"),groupCallId=link.getQueryParameter("groupCallId");
+            String groupAction=link.getQueryParameter("groupCallAction");
+            if(groupId!=null&&groupId.matches("[a-f0-9]{64}")&&
+                    groupCallId!=null&&groupCallId.matches("[a-f0-9]{64}")&&
+                    startupComplete&&web.getUrl()!=null&&trustedUrl(web.getUrl())){
+                final String action="answer".equals(groupAction)?"answer":"show";
+                final String javascript="Boolean(window.rpCommunityReceiveGroupCallIntent && window.rpCommunityReceiveGroupCallIntent("+
+                    JSONObject.quote(groupId)+","+JSONObject.quote(groupCallId)+","+JSONObject.quote(action)+"))";
+                web.post(()->{
+                    if(web==null)return;
+                    web.evaluateJavascript(javascript,result->{
+                        if(!"true".equals(result)&&web!=null)web.loadUrl(nextUrl);
+                    });
+                });
+            } else {
             String callId=link.getQueryParameter("callId");
             if(callId!=null&&callId.matches("[a-f0-9]{64}")&&startupComplete&&
                     web.getUrl()!=null&&trustedUrl(web.getUrl())){
@@ -1260,6 +1296,7 @@ public final class WebViewLauncherActivity extends Activity {
                     });
                 });
             }else web.loadUrl(nextUrl);
+            }
         }
     }
     private void receiveHealthCallback(Intent intent) {
