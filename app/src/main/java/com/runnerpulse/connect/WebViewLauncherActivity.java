@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.speech.RecognizerIntent;
 import java.util.ArrayList;
 import android.os.Build;
+import android.os.PowerManager;
 import android.content.pm.PackageManager;
 import com.google.firebase.messaging.FirebaseMessaging;
 import androidx.core.app.ActivityCompat;
@@ -44,7 +45,7 @@ public final class WebViewLauncherActivity extends Activity {
     // directly rather than waiting for Android to promote a heads-up banner.
     private static volatile java.lang.ref.WeakReference<WebViewLauncherActivity> visibleForCalls =
             new java.lang.ref.WeakReference<>(null);
-    static boolean showIncomingCallIfForeground(String id, String caller) {
+    static boolean showIncomingCallIfForeground(String id, String caller, String kind) {
         WebViewLauncherActivity activity = visibleForCalls.get();
         if (activity == null || !id.matches("[a-f0-9]{64}")) return false;
         activity.runOnUiThread(() -> {
@@ -55,6 +56,7 @@ public final class WebViewLauncherActivity extends Activity {
             screen.setData(Uri.parse("runnerpulse://incoming/" + id));
             screen.putExtra("rp_call_id", id);
             screen.putExtra("rp_caller_name", caller);
+            screen.putExtra("rp_call_kind", "video".equals(kind)?"video":"audio");
             activity.startActivity(screen);
         });
         return true;
@@ -416,12 +418,52 @@ public final class WebViewLauncherActivity extends Activity {
     private static final int COACH_MIC_REQUEST=8027;
     private static final int CHAT_MEDIA_MIC_REQUEST=8030;
     private PermissionRequest pendingChatMicRequest;
+    private String[] pendingMediaResources;
     // R563: audio-mode routing for WebRTC is only active while a call is running.
     // Microphone permissions remain opt-in and restricted to a trusted main frame.
     private android.media.AudioManager communityAudioManager;
     private int communityPreviousAudioMode=android.media.AudioManager.MODE_NORMAL;
     private boolean communityCallAudioPrepared=false;
     private boolean communityPreviousSpeakerphone=false;
+    // The proximity lock belongs to active earpiece voice calls only. A WebView
+    // cannot control the real sensor or safely fake a black screen in CSS.
+    private PowerManager.WakeLock communityProximityLock;
+    private boolean communityProximityEnabled=false;
+    private android.media.AudioManager.OnCommunicationDeviceChangedListener communityDeviceListener;
+    private void setCommunityProximity(boolean enabled) {
+        if(!enabled) {
+            communityProximityEnabled=false;
+            if(communityProximityLock!=null) {
+                try {if(communityProximityLock.isHeld())communityProximityLock.release();}
+                catch(RuntimeException err){android.util.Log.w("RunnerPulseAudio","Unable to release proximity lock",err);}
+            }
+            return;
+        }
+        if(!communityCallAudioPrepared)return;
+        // Never black out the screen while audio is routed to a speaker,
+        // wired headset or Bluetooth, even if an old WebRTC event races.
+        android.media.AudioManager routed=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
+        if(routed!=null) {
+            if(Build.VERSION.SDK_INT>=31) {
+                android.media.AudioDeviceInfo device=routed.getCommunicationDevice();
+                if(device!=null&&device.getType()!=android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                    setCommunityProximity(false);
+                    return;
+                }
+            }else if(routed.isSpeakerphoneOn()||routed.isBluetoothScoOn()||routed.isWiredHeadsetOn()) {
+                setCommunityProximity(false);
+                return;
+            }
+        }
+        try {
+            PowerManager power=(PowerManager)getSystemService(POWER_SERVICE);
+            if(power==null||!power.isWakeLockLevelSupported(0x00000020))return;
+            if(communityProximityLock==null)communityProximityLock=power.newWakeLock(0x00000020,"runnerpulse:voice_proximity");
+            if(!communityProximityLock.isHeld())communityProximityLock.acquire();
+            communityProximityEnabled=true;
+        }catch(RuntimeException err){android.util.Log.w("RunnerPulseAudio","Proximity sensor unavailable",err);}
+    }
+
     private org.json.JSONObject inspectCommunityAudio() throws org.json.JSONException {
         android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
         org.json.JSONObject state=new org.json.JSONObject();
@@ -429,6 +471,7 @@ public final class WebViewLauncherActivity extends Activity {
         state.put("micMuted",am!=null&&am.isMicrophoneMute());
         state.put("callMode",am!=null&&am.getMode()==android.media.AudioManager.MODE_IN_COMMUNICATION);
         state.put("prepared",communityCallAudioPrepared);
+        state.put("proximityEnabled",communityProximityEnabled);
         state.put("voiceVolume",am==null?-1:am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL));
         state.put("mediaVolume",am==null?-1:am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC));
         return state;
@@ -437,11 +480,12 @@ public final class WebViewLauncherActivity extends Activity {
         if(!communityCallAudioPrepared)return false;
         android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
         if(am==null||!("speaker".equals(device)||"earpiece".equals(device)))return false;
+        if("speaker".equals(device))setCommunityProximity(false);
         try{
             if(Build.VERSION.SDK_INT>=31){
                 final int type="speaker".equals(device)?android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER:android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
                 for(android.media.AudioDeviceInfo item:am.getAvailableCommunicationDevices())
-                    if(item.getType()==type)return am.setCommunicationDevice(item);
+                    if(item.getType()==type){boolean routed=am.setCommunicationDevice(item);if(routed&&"earpiece".equals(device)&&communityProximityEnabled)setCommunityProximity(true);return routed;}
                 return false;
             }
             am.setSpeakerphoneOn("speaker".equals(device));
@@ -465,15 +509,28 @@ public final class WebViewLauncherActivity extends Activity {
                 communityAudioManager=am;
             }
             am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+            if(Build.VERSION.SDK_INT>=31&&communityDeviceListener==null) {
+                communityDeviceListener=device->{
+                    if(communityProximityEnabled&&device!=null&&
+                       device.getType()!=android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                        setCommunityProximity(false);
+                };
+                am.addOnCommunicationDeviceChangedListener(getMainExecutor(),communityDeviceListener);
+            }
         }catch(RuntimeException err){
             android.util.Log.w("RunnerPulseAudio","Android audio routing unavailable",err);
         }
     }
     private void finishCommunityAudio(){
+        setCommunityProximity(false);
         if(!communityCallAudioPrepared)return;
         communityCallAudioPrepared=false;
         try{
             if(communityAudioManager!=null){
+                if(Build.VERSION.SDK_INT>=31&&communityDeviceListener!=null) {
+                    communityAudioManager.removeOnCommunicationDeviceChangedListener(communityDeviceListener);
+                    communityDeviceListener=null;
+                }
                 if(Build.VERSION.SDK_INT>=31)communityAudioManager.clearCommunicationDevice();
                 else communityAudioManager.setSpeakerphoneOn(communityPreviousSpeakerphone);
                 communityAudioManager.setMode(communityPreviousAudioMode);
@@ -487,9 +544,11 @@ public final class WebViewLauncherActivity extends Activity {
     private void finishChatMicRequest(boolean granted){
         final PermissionRequest request=pendingChatMicRequest;
         pendingChatMicRequest=null;
+        String[] resources=pendingMediaResources;
+        pendingMediaResources=null;
         if(request==null)return;
         try{
-            if(granted&&web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl())&&!isFinishing()&&!isDestroyed()&&trustedUrl(request.getOrigin().toString())){prepareCommunityAudio(false);request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});}
+            if(granted&&resources!=null&&web!=null&&web.getUrl()!=null&&trustedUrl(web.getUrl())&&!isFinishing()&&!isDestroyed()&&trustedUrl(request.getOrigin().toString())){prepareCommunityAudio(false);request.grant(resources);}
             else request.deny();
         }catch(Exception ignored){}
     }
@@ -585,7 +644,7 @@ public final class WebViewLauncherActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if(requestCode==COACH_MIC_REQUEST)return;
-        if(requestCode==CHAT_MEDIA_MIC_REQUEST){finishChatMicRequest(grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED);return;}
+        if(requestCode==CHAT_MEDIA_MIC_REQUEST){boolean all=true;for(int result:grantResults)if(result!=PackageManager.PERMISSION_GRANTED)all=false;finishChatMicRequest(grantResults.length>0&&all);return;}
         if(requestCode==PHONE_GPS_REQUEST){phoneGpsPermissionReady=true;completePhoneGpsPermission();return;}
         if(requestCode==WEATHER_LOCATION_REQUEST){finishWeatherLocation(grantResults.length>0 && grantResults[0]==PackageManager.PERMISSION_GRANTED && web!=null && web.getUrl()!=null && trustedUrl(web.getUrl()) && !isFinishing());return;}
         if (requestCode != PUSH_PERMISSION_REQUEST || !pushPermissionPending) return;
@@ -810,7 +869,7 @@ public final class WebViewLauncherActivity extends Activity {
                         JSONObject q=new JSONObject(raw);
                         String action=q.optString("action"),requestId=q.optString("requestId");
                         if(!requestId.matches("[0-9a-zA-Z-]{1,48}")||
-                            !java.util.Arrays.asList("prepare","release","inspect","route").contains(action))return;
+                            !java.util.Arrays.asList("prepare","release","inspect","route","proximity").contains(action))return;
                         final boolean isCall="call".equals(q.optString("mode"));
                         if(!("record".equals(q.optString("mode"))||isCall))return;
                         runOnUiThread(()->{
@@ -822,6 +881,10 @@ public final class WebViewLauncherActivity extends Activity {
                                 else if("inspect".equals(action)){
                                     if(!isCall)return;
                                     result=inspectCommunityAudio().put("requestId",requestId).put("ok",true);
+                                }else if("proximity".equals(action)){
+                                    if(!isCall)return;
+                                    setCommunityProximity(q.optBoolean("enabled",false));
+                                    result.put("ok",true).put("enabled",communityProximityEnabled);
                                 }else{
                                     if(!isCall)return;
                                     result.put("ok",routeCommunityAudio(q.optString("device")));
@@ -857,21 +920,29 @@ public final class WebViewLauncherActivity extends Activity {
                     if(!coachOrigin()||!trustedUrl(request.getOrigin().toString())){
                         request.deny();return;
                     }
-                    // Grant microphone capture only. Camera capture and other browser resources remain denied.
-                    boolean audioOnly=request.getResources().length==1 &&
-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
-                    if(!audioOnly){request.deny();return;}
-                    if(ContextCompat.checkSelfPermission(WebViewLauncherActivity.this,android.Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){
-                        prepareCommunityAudio(false);
-                        request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});return;
+                    // Only WebRTC microphone and camera resources on trusted app origins.
+                    // In particular, never grant protected media, MIDI or unrelated access.
+                    boolean microphone=false,camera=false,allowed=request.getResources().length>0;
+                    for(String resource:request.getResources()){
+                        if(PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource))microphone=true;
+                        else if(PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource))camera=true;
+                        else allowed=false;
                     }
+                    if(!allowed){request.deny();return;}
+                    java.util.ArrayList<String> missing=new java.util.ArrayList<>();
+                    if(microphone&&ContextCompat.checkSelfPermission(WebViewLauncherActivity.this,android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                        missing.add(android.Manifest.permission.RECORD_AUDIO);
+                    if(camera&&ContextCompat.checkSelfPermission(WebViewLauncherActivity.this,android.Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
+                        missing.add(android.Manifest.permission.CAMERA);
+                    if(missing.isEmpty()){prepareCommunityAudio(false);request.grant(request.getResources());return;}
                     finishChatMicRequest(false);
                     pendingChatMicRequest=request;
-                    ActivityCompat.requestPermissions(WebViewLauncherActivity.this,new String[]{android.Manifest.permission.RECORD_AUDIO},CHAT_MEDIA_MIC_REQUEST);
+                    pendingMediaResources=request.getResources().clone();
+                    ActivityCompat.requestPermissions(WebViewLauncherActivity.this,missing.toArray(new String[0]),CHAT_MEDIA_MIC_REQUEST);
                 });
             }
             @Override public void onPermissionRequestCanceled(PermissionRequest request){
-                runOnUiThread(()->{if(pendingChatMicRequest==request)pendingChatMicRequest=null;});
+                runOnUiThread(()->{if(pendingChatMicRequest==request){pendingChatMicRequest=null;pendingMediaResources=null;}});
             }
             @Override public void onGeolocationPermissionsShowPrompt(String origin, android.webkit.GeolocationPermissions.Callback callback) {
                 if(!weatherOrigin(origin)||!coachOrigin()){callback.invoke(origin,false,false);return;}

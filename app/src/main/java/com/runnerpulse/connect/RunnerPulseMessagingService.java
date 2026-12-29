@@ -14,6 +14,10 @@ import androidx.core.app.NotificationCompat;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 import java.util.Map;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 public final class RunnerPulseMessagingService extends FirebaseMessagingService {
     static final String CHANNEL = "runnerpulse_coach";
@@ -55,6 +59,51 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         return PendingIntent.getActivity(this,(id+":"+action).hashCode(),callIntent(this,id,action),
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
+    // Called on FirebaseMessagingService's background delivery thread AFTER the
+    // notification was posted. The 256-bit capability can only set the server's
+    // ringingAt field for this one call; it never answers or reads messages.
+    private Boolean acknowledgeNativeRinging(String id,String capability,long expiresAt){
+        if(!id.matches("[a-f0-9]{64}")||capability==null||!capability.matches("[a-f0-9]{64}"))return null;
+        if(expiresAt<=0||expiresAt<=System.currentTimeMillis())return Boolean.FALSE;
+        final String[] hosts={
+            "https://runner-pulse-avvio-production.up.railway.app",
+            "https://runner-pulse-web.onrender.com"
+        };
+        for(String host:hosts){
+            if(System.currentTimeMillis()>=expiresAt)return Boolean.FALSE;
+            HttpURLConnection connection=null;
+            try{
+                JSONObject payload=new JSONObject();
+                payload.put("callId",id);
+                payload.put("ringAckToken",capability);
+                byte[] body=payload.toString().getBytes(StandardCharsets.UTF_8);
+                connection=(HttpURLConnection)new URL(host+"/api/community/native-ring-ack").openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(1800);
+                connection.setReadTimeout(1800);
+                connection.setInstanceFollowRedirects(false);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type","application/json; charset=utf-8");
+                connection.setFixedLengthStreamingMode(body.length);
+                try(java.io.OutputStream stream=connection.getOutputStream()){stream.write(body);}
+                if(connection.getResponseCode()==200){
+                    try(java.io.InputStream input=connection.getInputStream()){
+                        java.io.ByteArrayOutputStream buffer=new java.io.ByteArrayOutputStream();
+                        byte[] chunk=new byte[128];
+                        int n;
+                        while(buffer.size()<512&&(n=input.read(chunk))!=-1)
+                            buffer.write(chunk,0,Math.min(n,512-buffer.size()));
+                        JSONObject response=new JSONObject(new String(buffer.toByteArray(),StandardCharsets.UTF_8));
+                        if(response.optBoolean("success",false))return response.optBoolean("acknowledged",false);
+                    }
+                }
+            }catch(Exception ignored){
+                // FCM and WebView have independent fallbacks. Never log the
+                // one-use capability, caller ID, or device-specific details.
+            }finally{if(connection!=null)connection.disconnect();}
+        }
+        return null;
+    }
     private void incomingCall(Map<String,String> data){
         String id=data.getOrDefault("callId","");
         if(!id.matches("[a-f0-9]{64}"))return;
@@ -62,20 +111,27 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             .replaceAll("[\\r\\n\\t\\p{Cntrl}]"," ").trim();
         if(caller.isEmpty())caller="Un amico";
         if(caller.length()>55)caller=caller.substring(0,55);
+        boolean isVideo="video".equals(data.get("callKind"));
+        long expiresAt=0L;
+        try{expiresAt=Long.parseLong(data.getOrDefault("callExpiresAt","0"));}
+        catch(NumberFormatException ignored){}
+        if(expiresAt>0L&&expiresAt<=System.currentTimeMillis())return;
+        final long remaining=expiresAt>0L?
+            Math.max(1000L,Math.min(32000L,expiresAt-System.currentTimeMillis()+1000L)):32000L;
         createCallChannel(this);
         PendingIntent open=callIntent(id,"show"),answer=callIntent(id,"answer"),decline=callIntent(id,"decline");
         Person person=new Person.Builder().setName(caller).build();
         NotificationCompat.Builder call=new NotificationCompat.Builder(this,CALL_CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(caller+" ti sta chiamando")
-            .setContentText("Chiamata vocale su Runner Pulse")
+            .setContentTitle(caller+(isVideo?" ti sta videochiamando":" ti sta chiamando"))
+            .setContentText(isVideo?"Videochiamata su Runner Pulse":"Chiamata vocale su Runner Pulse")
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setContentIntent(open)
             .setAutoCancel(false)
-            .setTimeoutAfter(65000L)
+            .setTimeoutAfter(remaining)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,decline,answer));
         // Real calls only: Android decides whether to show the lock-screen
         // activity or an expanded heads-up notification. On Android 14+ this
@@ -85,14 +141,28 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         screen.setData(Uri.parse("runnerpulse://incoming/"+id));
         screen.putExtra("rp_call_id",id);
         screen.putExtra("rp_caller_name",caller);
+        screen.putExtra("rp_call_kind",isVideo?"video":"audio");
+        screen.putExtra("rp_call_expires_at",expiresAt);
         screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent fullScreen=PendingIntent.getActivity(this,(id+":screen").hashCode(),screen,
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         call.setFullScreenIntent(fullScreen,true);
-        getSystemService(NotificationManager.class).notify(id.hashCode(),call.build());
-        // When the app is already visible, show the full-screen call UI rather
-        // than relying on a heads-up notification that Android may suppress.
-        WebViewLauncherActivity.showIncomingCallIfForeground(id, caller);
+        NotificationManager manager=getSystemService(NotificationManager.class);
+        if(manager==null||!manager.areNotificationsEnabled())return;
+        NotificationChannel channel=manager.getNotificationChannel(CALL_CHANNEL);
+        if(channel!=null&&channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return;
+        if(expiresAt>0&&expiresAt<=System.currentTimeMillis())return;
+        manager.notify(id.hashCode(),call.build());
+        // Draw the call screen immediately. A network acknowledgement must not
+        // delay the visible incoming-call UI on a slow mobile connection.
+        WebViewLauncherActivity.showIncomingCallIfForeground(id, caller, isVideo?"video":"audio");
+        // The FCM capability only confirms display of an OS invitation; it
+        // cannot answer the call or access any personal data.
+        Boolean confirmed=acknowledgeNativeRinging(id,data.get("ringAckToken"),expiresAt);
+        if(Boolean.FALSE.equals(confirmed)){
+            manager.cancel(id.hashCode());
+            IncomingCallActivity.dismissIfShowing(id);
+        }
     }
     @Override public void onNewToken(String token) {
         super.onNewToken(token);
