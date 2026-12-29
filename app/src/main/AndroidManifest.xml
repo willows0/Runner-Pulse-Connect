@@ -41,6 +41,7 @@
             android:turnScreenOn="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Material.NoActionBar"/>
+        <receiver android:name=".GroupCallDeclineReceiver" android:exported="false"/>
         <service android:name=".RunnerPulseMessagingService" android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT"/>

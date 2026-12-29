@@ -36,7 +36,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationChannel channel=new NotificationChannel(CALL_CHANNEL,
                 "Chiamate Runner Pulse",NotificationManager.IMPORTANCE_HIGH);
-            channel.setDescription("Chiamate vocali in arrivo dagli amici della Community");
+            channel.setDescription("Chiamate vocali e video in arrivo da amici e gruppi Runner Pulse");
             channel.enableVibration(true);
             channel.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
                 new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build());
@@ -54,6 +54,31 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         intent.putExtra("runnerpulse_notification_path",path);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return intent;
+    }
+    // Group call actions open the exact authenticated group room. The group ID
+    // and call ID are hints only: the API verifies active membership and call ID.
+    static Intent groupCallIntent(android.content.Context context,String id,String group,String action) {
+        String path="/index.html?community=1&social=groups&group="+group+"&groupCallId="+id+
+            ("answer".equals(action)?"&groupCallAction=answer":"");
+        Intent intent=new Intent(context,WebViewLauncherActivity.class);
+        intent.setAction(Intent.ACTION_VIEW);
+        intent.setData(Uri.parse("runnerpulse://group-call/"+id+"/"+action));
+        intent.putExtra("runnerpulse_notification_path",path);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return intent;
+    }
+    private PendingIntent groupCallIntent(String id,String group,String action) {
+        return PendingIntent.getActivity(this,(id+":"+group+":"+action).hashCode(),
+            groupCallIntent(this,id,group,action),
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
+    private PendingIntent groupCallDeclineIntent(String id) {
+        Intent dismiss=new Intent(this,GroupCallDeclineReceiver.class);
+        dismiss.setAction("com.runnerpulse.connect.DECLINE_GROUP_CALL");
+        dismiss.setData(Uri.parse("runnerpulse://group-call-decline/"+id));
+        dismiss.putExtra("rp_call_id",id);
+        return PendingIntent.getBroadcast(this,(id+":decline").hashCode(),dismiss,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
     }
     private PendingIntent callIntent(String id,String action) {
         return PendingIntent.getActivity(this,(id+":"+action).hashCode(),callIntent(this,id,action),
@@ -164,6 +189,63 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             IncomingCallActivity.dismissIfShowing(id);
         }
     }
+    private void incomingGroupCall(Map<String,String> data) {
+        String id=data.getOrDefault("callId","");
+        String group=data.getOrDefault("groupId","");
+        if(!id.matches("[a-f0-9]{64}")||!group.matches("[a-f0-9]{64}"))return;
+        long expiresAt;
+        try{expiresAt=Long.parseLong(data.getOrDefault("callExpiresAt","0"));}
+        catch(NumberFormatException ignored){return;}
+        long now=System.currentTimeMillis();
+        if(expiresAt<=now||expiresAt>now+65000L)return;
+        long remaining=Math.max(1000L,Math.min(31000L,expiresAt-now+1000L));
+        boolean video="video".equals(data.get("callKind"));
+        String groupName=data.getOrDefault("groupName","Gruppo")
+            .replaceAll("[\\r\\n\\t\\p{Cntrl}]"," ").trim();
+        if(groupName.isEmpty())groupName="Gruppo";
+        if(groupName.length()>55)groupName=groupName.substring(0,55);
+        String caller=data.getOrDefault("callerName","Un amico")
+            .replaceAll("[\\r\\n\\t\\p{Cntrl}]"," ").trim();
+        if(caller.isEmpty())caller="Un amico";
+        if(caller.length()>55)caller=caller.substring(0,55);
+        createCallChannel(this);
+        NotificationManager manager=getSystemService(NotificationManager.class);
+        if(manager==null||!manager.areNotificationsEnabled())return;
+        NotificationChannel channel=manager.getNotificationChannel(CALL_CHANNEL);
+        if(channel!=null&&channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return;
+        PendingIntent open=groupCallIntent(id,group,"show");
+        PendingIntent answer=groupCallIntent(id,group,"answer");
+        PendingIntent decline=groupCallDeclineIntent(id);
+        Person person=new Person.Builder().setName(caller).build();
+        NotificationCompat.Builder notification=new NotificationCompat.Builder(this,CALL_CHANNEL)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(groupName+(video?" · Videochiamata":" · Chiamata vocale"))
+            .setContentText(caller+" ti invita a rispondere")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .setAutoCancel(false)
+            .setTimeoutAfter(remaining)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,decline,answer));
+        Intent screen=new Intent(this,IncomingCallActivity.class);
+        screen.setAction("com.runnerpulse.connect.INCOMING_GROUP_CALL");
+        screen.setData(Uri.parse("runnerpulse://incoming-group/"+id));
+        screen.putExtra("rp_call_id",id);
+        screen.putExtra("rp_group_id",group);
+        screen.putExtra("rp_group_name",groupName);
+        screen.putExtra("rp_caller_name",caller);
+        screen.putExtra("rp_call_kind",video?"video":"audio");
+        screen.putExtra("rp_call_expires_at",expiresAt);
+        screen.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent fullScreen=PendingIntent.getActivity(this,(id+":group-screen").hashCode(),screen,
+            PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        notification.setFullScreenIntent(fullScreen,true);
+        if(expiresAt<=System.currentTimeMillis())return;
+        manager.notify(id.hashCode(),notification.build());
+        WebViewLauncherActivity.showIncomingGroupCallIfForeground(id,group,groupName,caller,video?"video":"audio",expiresAt);
+    }
     @Override public void onNewToken(String token) {
         super.onNewToken(token);
         // Never register without authenticated user consent. JS requests token on opt-in.
@@ -172,6 +254,10 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         Map<String,String> data = message.getData();
         if (data == null || data.isEmpty()) return;
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return;
+        if ("community_group_call".equals(data.get("type"))) {
+            incomingGroupCall(data);
+            return;
+        }
         if ("community_call".equals(data.get("type"))) {
             incomingCall(data);
             return;
