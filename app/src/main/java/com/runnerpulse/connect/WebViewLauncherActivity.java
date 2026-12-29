@@ -301,6 +301,33 @@ public final class WebViewLauncherActivity extends Activity {
     private int startupAttempts;
     private int startupGeneration;
     private boolean startupComplete;
+    // Keep an Answer action while the WebView initializes, instead of
+    // interrupting the first page load with a second full WebView navigation.
+    private String pendingNativeCallPath;
+    private static String validIncomingCallPath(Intent intent) {
+        if(intent == null)return null;
+        String path=intent.getStringExtra("runnerpulse_notification_path");
+        if(path==null||path.length()>512||!path.startsWith("/index.html?"))return null;
+        try {
+            Uri uri=Uri.parse(HOME.substring(0,HOME.length()-1)+path);
+            if(!"1".equals(uri.getQueryParameter("community")))return null;
+            String id=uri.getQueryParameter("callId");
+            if(id!=null&&id.matches("[a-f0-9]{64}"))return path;
+            String group=uri.getQueryParameter("group");
+            String groupCall=uri.getQueryParameter("groupCallId");
+            if(group!=null&&group.matches("[a-f0-9]{64}")&&
+                    groupCall!=null&&groupCall.matches("[a-f0-9]{64}"))return path;
+        }catch(RuntimeException ignored){}
+        return null;
+    }
+    private void deliverPendingNativeCall() {
+        if(!startupComplete||pendingNativeCallPath==null||web==null)return;
+        String path=pendingNativeCallPath;
+        pendingNativeCallPath=null;
+        Intent deliver=new Intent();
+        deliver.putExtra("runnerpulse_notification_path",path);
+        receiveNotificationTap(deliver);
+    }
     private boolean startupFailed;
     private boolean startupVisualPending;
     private final Runnable startupRetry = () -> {
@@ -1126,7 +1153,14 @@ public final class WebViewLauncherActivity extends Activity {
         android.webkit.WebBackForwardList restored = state == null ? null : web.restoreState(state);
         if (restored == null || restored.getCurrentItem() == null ||
             !trustedUrl(restored.getCurrentItem().getUrl())) {
-            web.loadUrl(activeHome);
+            // A cold notification launch needs exactly one WebView navigation:
+            // load the authenticated call deep link as the initial document.
+            // Old behavior loaded Home and immediately loaded index.html again.
+            String firstCallPath=validIncomingCallPath(getIntent());
+            if(firstCallPath!=null){
+                getIntent().removeExtra("runnerpulse_notification_path");
+                web.loadUrl(activeHome.substring(0,activeHome.length()-1)+firstCallPath);
+            } else web.loadUrl(activeHome);
         } else {
             handler.postDelayed(() -> { if (!startupComplete) checkAppReady(); }, 500L);
         }
@@ -1240,6 +1274,14 @@ public final class WebViewLauncherActivity extends Activity {
         if (web == null || intent == null || !intent.hasExtra("runnerpulse_notification_path")) return;
         String path = intent.getStringExtra("runnerpulse_notification_path");
         intent.removeExtra("runnerpulse_notification_path");
+        // When an Answer arrives during a cold load, keep the current page
+        // navigation intact and send it straight to the WebRTC call handler
+        // as soon as the app DOM is ready. Never perform a second cold load.
+        if(!startupComplete&&validIncomingCallPath(
+                new Intent().putExtra("runnerpulse_notification_path",path))!=null){
+            pendingNativeCallPath=path;
+            return;
+        }
         boolean updateDownload = intent.getBooleanExtra("runnerpulse_update_download", false);
         intent.removeExtra("runnerpulse_update_download");
         if (BuildConfig.PLAY_DISTRIBUTION && path != null && (path.contains("appUpdate=") || path.contains("appUpdateTest=") || path.startsWith(UpdatePolicy.DOWNLOAD_PATH))) return;
@@ -1413,6 +1455,7 @@ public final class WebViewLauncherActivity extends Activity {
                         startupComplete = true;
                         handler.removeCallbacks(startupRetry);
                         dismissSplash();
+                        deliverPendingNativeCall();
                         if (playUpdateCheck != null) playUpdateCheck.focus();
                     }
                 });
