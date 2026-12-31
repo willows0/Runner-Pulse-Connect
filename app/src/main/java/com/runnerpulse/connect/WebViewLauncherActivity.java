@@ -304,6 +304,27 @@ public final class WebViewLauncherActivity extends Activity {
     // Keep an Answer action while the WebView initializes, instead of
     // interrupting the first page load with a second full WebView navigation.
     private String pendingNativeCallPath;
+    private String startupCallPath;
+    private long startupCallUntil;
+    private int nativeCallDispatchGeneration;
+    private String startupCallUrl() {
+        if(startupCallPath!=null && android.os.SystemClock.elapsedRealtime()<startupCallUntil)
+            return activeHome.substring(0,activeHome.length()-1)+startupCallPath;
+        startupCallPath=null;
+        return activeHome;
+    }
+    // A cold WebView may still be evaluating app.js after the page is visible.
+    // Retry the same in-page answer briefly before using a full navigation.
+    private void injectCallIntent(String javascript,String nextUrl,int generation,int attempt){
+        if(web==null||isFinishing()||isDestroyed()||generation!=nativeCallDispatchGeneration||
+                web.getUrl()==null||!trustedUrl(web.getUrl()))return;
+        web.evaluateJavascript(javascript,result->{
+            if("true".equals(result)||web==null||generation!=nativeCallDispatchGeneration||
+                    isFinishing()||isDestroyed()||web.getUrl()==null||!trustedUrl(web.getUrl()))return;
+            if(attempt<3)handler.postDelayed(()->injectCallIntent(javascript,nextUrl,generation,attempt+1),200L);
+            else web.loadUrl(nextUrl);
+        });
+    }
     private static String validIncomingCallPath(Intent intent) {
         if(intent == null)return null;
         String path=intent.getStringExtra("runnerpulse_notification_path");
@@ -339,7 +360,7 @@ public final class WebViewLauncherActivity extends Activity {
                 // Try Render only after two unsuccessful Railway loads.
                 activeHome = (startupAttempts == 2) ? HOME : RESERVE;
                 web.stopLoading();
-                web.loadUrl(activeHome);
+                web.loadUrl(startupCallUrl());
             }
         }
     };
@@ -363,7 +384,7 @@ public final class WebViewLauncherActivity extends Activity {
         error.setOnClickListener(v -> {
             startupFailed = false; startupAttempts = 0;
             error.setVisibility(View.GONE); progress.setVisibility(View.VISIBLE);
-            web.loadUrl(activeHome);
+            web.loadUrl(startupCallUrl());
         });
     }
     private void dismissSplash() {
@@ -1236,7 +1257,9 @@ public final class WebViewLauncherActivity extends Activity {
             String firstCallPath=validIncomingCallPath(getIntent());
             if(firstCallPath!=null){
                 getIntent().removeExtra("runnerpulse_notification_path");
-                web.loadUrl(activeHome.substring(0,activeHome.length()-1)+firstCallPath);
+                startupCallPath=firstCallPath;
+                startupCallUntil=android.os.SystemClock.elapsedRealtime()+65000L;
+                web.loadUrl(startupCallUrl());
             } else web.loadUrl(activeHome);
         } else {
             handler.postDelayed(() -> { if (!startupComplete) checkAppReady(); }, 500L);
@@ -1350,6 +1373,7 @@ public final class WebViewLauncherActivity extends Activity {
     private void receiveNotificationTap(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("runnerpulse_notification_path")) return;
         String path = intent.getStringExtra("runnerpulse_notification_path");
+        final int generation=++nativeCallDispatchGeneration;
         intent.removeExtra("runnerpulse_notification_path");
         // When an Answer arrives during a cold load, keep the current page
         // navigation intact and send it straight to the WebRTC call handler
@@ -1394,12 +1418,7 @@ public final class WebViewLauncherActivity extends Activity {
                 final String action="answer".equals(groupAction)?"answer":"show";
                 final String javascript="Boolean(window.rpCommunityReceiveGroupCallIntent && window.rpCommunityReceiveGroupCallIntent("+
                     JSONObject.quote(groupId)+","+JSONObject.quote(groupCallId)+","+JSONObject.quote(action)+"))";
-                web.post(()->{
-                    if(web==null)return;
-                    web.evaluateJavascript(javascript,result->{
-                        if(!"true".equals(result)&&web!=null)web.loadUrl(nextUrl);
-                    });
-                });
+                web.post(()->injectCallIntent(javascript,nextUrl,generation,0));
             } else {
             String callId=link.getQueryParameter("callId");
             if(callId!=null&&callId.matches("[a-f0-9]{64}")&&startupComplete&&
@@ -1408,12 +1427,7 @@ public final class WebViewLauncherActivity extends Activity {
                 final String action="answer".equals(requested)||"decline".equals(requested)?requested:"show";
                 final String javascript="Boolean(window.rpCommunityReceiveCallIntent && window.rpCommunityReceiveCallIntent("+
                     JSONObject.quote(callId)+","+JSONObject.quote(action)+"))";
-                web.post(()->{
-                    if(web==null)return;
-                    web.evaluateJavascript(javascript,result->{
-                        if(!"true".equals(result)&&web!=null)web.loadUrl(nextUrl);
-                    });
-                });
+                web.post(()->injectCallIntent(javascript,nextUrl,generation,0));
             }else web.loadUrl(nextUrl);
             }
         }
@@ -1532,6 +1546,7 @@ public final class WebViewLauncherActivity extends Activity {
                         startupComplete = true;
                         handler.removeCallbacks(startupRetry);
                         dismissSplash();
+                        startupCallPath=null;
                         deliverPendingNativeCall();
                         if (playUpdateCheck != null) playUpdateCheck.focus();
                     }
