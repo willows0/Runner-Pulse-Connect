@@ -472,6 +472,9 @@ public final class WebViewLauncherActivity extends Activity {
     private int communityPreviousAudioMode=android.media.AudioManager.MODE_NORMAL;
     private boolean communityCallAudioPrepared=false;
     private boolean communityPreviousSpeakerphone=false;
+    private boolean communityVideoAudio=false;
+    private android.media.AudioDeviceCallback communityVideoDeviceCallback;
+
     // The proximity lock belongs to active earpiece voice calls only. A WebView
     // cannot control the real sensor or safely fake a black screen in CSS.
     private PowerManager.WakeLock communityProximityLock;
@@ -523,6 +526,68 @@ public final class WebViewLauncherActivity extends Activity {
         state.put("mediaVolume",am==null?-1:am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC));
         return state;
     }
+    // Select the communication OUTPUT, not an arbitrary physical input.
+    // Android pairs it with the matching microphone and its voice processing.
+    private static boolean externalCommunicationDevice(android.media.AudioDeviceInfo device){
+        if(device==null)return false;
+        int type=device.getType();
+        return type==android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO||
+            type==android.media.AudioDeviceInfo.TYPE_BLE_HEADSET||
+            type==android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER||
+            type==android.media.AudioDeviceInfo.TYPE_HEARING_AID||
+            type==android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET||
+            type==android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES||
+            type==android.media.AudioDeviceInfo.TYPE_USB_HEADSET||
+            type==android.media.AudioDeviceInfo.TYPE_USB_DEVICE;
+    }
+    private String routeCommunityVideo(){
+        if(!communityCallAudioPrepared)return "unknown";
+        android.media.AudioManager am=communityAudioManager;
+        if(am==null)return "unknown";
+        communityVideoAudio=true;
+        setCommunityProximity(false);
+        try{
+            if(am.getMode()!=android.media.AudioManager.MODE_IN_COMMUNICATION)
+                am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+            if(communityVideoDeviceCallback==null){
+                communityVideoDeviceCallback=new android.media.AudioDeviceCallback(){
+                    @Override public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added){
+                        if(communityVideoAudio&&communityCallAudioPrepared)
+                            for(android.media.AudioDeviceInfo device:added)if(device.isSink()&&externalCommunicationDevice(device)){routeCommunityVideo();break;}
+                    }
+                    @Override public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed){
+                        if(communityVideoAudio&&communityCallAudioPrepared)
+                            for(android.media.AudioDeviceInfo device:removed)if(device.isSink()&&externalCommunicationDevice(device)){routeCommunityVideo();break;}
+                    }
+                };
+                am.registerAudioDeviceCallback(communityVideoDeviceCallback,new android.os.Handler(android.os.Looper.getMainLooper()));
+            }
+            if(Build.VERSION.SDK_INT>=31){
+                android.media.AudioDeviceInfo current=am.getCommunicationDevice();
+                java.util.List<android.media.AudioDeviceInfo> available=am.getAvailableCommunicationDevices();
+                if(externalCommunicationDevice(current))
+                    for(android.media.AudioDeviceInfo item:available)
+                        if(item.getId()==current.getId())return "external";
+                for(android.media.AudioDeviceInfo item:available)
+                    if(externalCommunicationDevice(item)&&am.setCommunicationDevice(item))return "external";
+                if(current!=null&&current.getType()==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)return "speaker";
+                for(android.media.AudioDeviceInfo item:available)
+                    if(item.getType()==android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER&&am.setCommunicationDevice(item))return "speaker";
+                return "unknown";
+            }
+            if(am.isBluetoothScoOn()||am.isWiredHeadsetOn())return "external";
+            for(android.media.AudioDeviceInfo item:am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)){
+                if(externalCommunicationDevice(item)){
+                    // Let Chromium/Android establish the legacy headset route.
+                    am.setSpeakerphoneOn(false);return "external";
+                }
+            }
+            am.setSpeakerphoneOn(true);return "speaker";
+        }catch(RuntimeException err){
+            android.util.Log.w("RunnerPulseAudio","Video audio routing unavailable",err);
+            return "unknown";
+        }
+    }
     private boolean routeCommunityAudio(String device){
         if(!communityCallAudioPrepared)return false;
         android.media.AudioManager am=(android.media.AudioManager)getSystemService(AUDIO_SERVICE);
@@ -572,8 +637,14 @@ public final class WebViewLauncherActivity extends Activity {
         setCommunityProximity(false);
         if(!communityCallAudioPrepared)return;
         communityCallAudioPrepared=false;
+        communityVideoAudio=false;
         try{
             if(communityAudioManager!=null){
+                if(communityVideoDeviceCallback!=null){
+                    try{communityAudioManager.unregisterAudioDeviceCallback(communityVideoDeviceCallback);}
+                    catch(RuntimeException err){android.util.Log.w("RunnerPulseAudio","Video audio callback cleanup failed",err);}
+                    communityVideoDeviceCallback=null;
+                }
                 if(Build.VERSION.SDK_INT>=31&&communityDeviceListener!=null) {
                     communityAudioManager.removeOnCommunicationDeviceChangedListener(communityDeviceListener);
                     communityDeviceListener=null;
@@ -923,7 +994,10 @@ public final class WebViewLauncherActivity extends Activity {
                             if(!coachOrigin())return;
                             try{
                                 JSONObject result=new JSONObject().put("requestId",requestId);
-                                if("prepare".equals(action)){prepareCommunityAudio(isCall);result.put("ok",true);}
+                                if("prepare".equals(action)){
+                                    prepareCommunityAudio(isCall);result.put("ok",true);
+                                    if(isCall&&"video".equals(q.optString("device")))result.put("route",routeCommunityVideo());
+                                }
                                 else if("release".equals(action)){finishCommunityAudio();result.put("ok",true);}
                                 else if("inspect".equals(action)){
                                     if(!isCall)return;
@@ -934,7 +1008,10 @@ public final class WebViewLauncherActivity extends Activity {
                                     result.put("ok",true).put("enabled",communityProximityEnabled);
                                 }else{
                                     if(!isCall)return;
-                                    result.put("ok",routeCommunityAudio(q.optString("device")));
+                                    if("video".equals(q.optString("device"))){
+                                        String route=routeCommunityVideo();
+                                        result.put("route",route).put("ok",!"unknown".equals(route));
+                                    }else result.put("ok",routeCommunityAudio(q.optString("device")));
                                 }
                                 reply.postMessage(result.toString());
                             }catch(Exception err){
