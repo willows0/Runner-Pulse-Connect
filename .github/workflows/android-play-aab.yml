@@ -6,8 +6,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: runner-pulse-signed-aab
+  cancel-in-progress: false
+
 jobs:
   signed-bundle:
+    # Signed builds use repository secrets: never run them from a feature
+    # branch or a fork-like context.
+    if: github.repository_id == '1455640207' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -38,6 +45,7 @@ jobs:
           umask 077
           test -n "$RP_KEYSTORE_BASE64" || { echo 'Secret RUNNER_PULSE_KEYSTORE_BASE64 mancante'; exit 1; }
           printf '%s' "$RP_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/runnerpulse-release.jks"
+          chmod 600 "$RUNNER_TEMP/runnerpulse-release.jks"
           test -s "$RUNNER_TEMP/runnerpulse-release.jks"
       - name: Compila AAB firmato e APK di controllo (non distribuito)
         env:
@@ -50,6 +58,7 @@ jobs:
           test -n "$RP_KEYSTORE_PASSWORD" || { echo 'Secret RUNNER_PULSE_STORE_PASSWORD mancante'; exit 1; }
           gradle :app:bundleRelease :app:assembleRelease -PrpPlayBuild=true --no-daemon
       - name: Verifica pacchetto, versione e firma
+        id: bundle
         env:
           RP_KEYSTORE_PASSWORD: ${{ secrets.RUNNER_PULSE_STORE_PASSWORD }}
         run: |
@@ -66,16 +75,24 @@ jobs:
           [[ -n "$expected" && "$expected" == "$actual" ]]
           tools="$ANDROID_HOME/build-tools/35.0.0"
           "$tools/apksigner" verify "$apk"
+          code=$(awk '$1 == "versionCode" {print $2; exit}' app/build.gradle)
+          version=$(awk '$1 == "versionName" {print $2; exit}' app/build.gradle | tr -d "'\"")
+          [[ "$code" =~ ^[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
           badging=$("$tools/aapt" dump badging "$apk")
-          printf '%s\n' "$badging" | grep -F "package: name='com.runnerpulse.connect' versionCode='50' versionName='5.0'"
+          printf '%s\n' "$badging" | grep -F "package: name='com.runnerpulse.connect' versionCode='$code' versionName='$version'"
           printf '%s\n' "$badging" | grep -Fx "targetSdkVersion:'36'"
           mkdir -p play-output
-          cp "$aab" play-output/Runner-Pulse-5.0-code50.aab
-          (cd play-output && sha256sum Runner-Pulse-5.0-code50.aab > sha256.txt)
+          artifact="Runner-Pulse-$version-code$code.aab"
+          cp "$aab" "play-output/$artifact"
+          (cd play-output && sha256sum "$artifact" > sha256.txt)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "AAB firmato verificato: $version ($code)"
       - name: Salva AAB per Play Console
         uses: actions/upload-artifact@v4
         with:
-          name: Runner-Pulse-Google-Play-5.0-AAB
+          name: Runner-Pulse-Google-Play-${{ steps.bundle.outputs.version }}-code${{ steps.bundle.outputs.code }}-AAB
           path: play-output/
           if-no-files-found: error
           retention-days: 30
