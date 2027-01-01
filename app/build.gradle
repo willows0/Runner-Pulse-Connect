@@ -18,8 +18,8 @@ android {
         applicationId 'com.runnerpulse.connect'
         minSdk 28
         targetSdk 36
-        versionCode 70
-        versionName '7.0'
+        versionCode 71
+        versionName '7.1'
     }
 
     compileOptions {
@@ -65,4 +65,7 @@ dependencies {
     implementation 'androidx.activity:activity-ktx:1.9.3'
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
     implementation 'androidx.health.connect:connect-client:1.1.0-alpha11'
+    testImplementation 'junit:junit:4.13.2'
+    // Real org.json implementation for JVM tests; android.jar stubs throw.
+    testImplementation 'org.json:json:20240303'
 }

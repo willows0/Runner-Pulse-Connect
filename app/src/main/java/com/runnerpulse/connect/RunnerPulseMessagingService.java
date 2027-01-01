@@ -299,7 +299,8 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         String path = data.getOrDefault("url", "/index.html?weeklyCoach=1");
         if (update) path = "/index.html?appUpdate=1";
         if (testUpdate) path = "/index.html?appUpdateTest=1";
-        if (!path.startsWith("/") || path.startsWith("//")) path = "/index.html?weeklyCoach=1";
+        path = NativeBridgeSecurity.canonicalNotificationPath(path);
+        if (path == null) path = "/index.html?weeklyCoach=1";
         Intent intent = new Intent(this, WebViewLauncherActivity.class);
         intent.setAction(Intent.ACTION_VIEW);
         intent.putExtra("runnerpulse_notification_path", path);
