@@ -43,8 +43,15 @@ class MainActivity : ComponentActivity() {
     private var homePayload = JSONObject()
     private var homeScope = "health-connect"
     private var homeOwner = ""
+    private var healthNonce = ""
     private fun originFilter(): Set<DataOrigin> = if (homeScope == "samsung") setOf(DataOrigin("com.sec.android.app.shealth")) else emptySet()
     private fun tagged(data: JSONObject): JSONObject = data.put("originScope", homeScope).put("requestOwner", homeOwner)
+    private fun webViewTarget(): Intent = Intent(this, WebViewLauncherActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        if (healthNonce.isNotEmpty()) {
+            putExtra(NativeHealthNonceRegistry.EXTRA_NONCE, healthNonce)
+        }
+    }
     private val corePermissions = setOf(
         HealthPermission.getReadPermission(StepsRecord::class),
         HealthPermission.getReadPermission(SleepSessionRecord::class),
@@ -100,8 +107,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openWebAt(query: String) {
         val result = query.substringAfter("healthconnect=", "error")
-        val target = Intent(this, WebViewLauncherActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val target = webViewTarget().apply {
             putExtra("healthconnect_result", result)
         }
         startActivity(target)
@@ -170,9 +176,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleHealthAction(intent: Intent?) {
-        homeScope = if (intent?.data?.host == "home-samsung") "samsung" else "health-connect"
+        val action = intent?.data?.host ?: ""
+        healthNonce = intent?.getStringExtra(NativeHealthNonceRegistry.EXTRA_NONCE) ?: ""
+        // This Activity is exported for the authorize deep link. Every data
+        // action must instead carry the one-use nonce issued for the pending
+        // WebView request; otherwise another app could bypass the queue and
+        // rate limits or feed forged results back to the authenticated page.
+        // A nonce-less authorize link may only show the system permission UI:
+        // its result is rejected by WebViewLauncherActivity without a nonce.
+        if ((action != "authorize" || healthNonce.isNotEmpty()) &&
+            !NativeHealthNonceRegistry.get().matches(action, healthNonce)) {
+            finish()
+            return
+        }
+        homeScope = if (action == "home-samsung") "samsung" else "health-connect"
         homeOwner = intent?.getStringExtra("rp_health_owner") ?: ""
-        when (intent?.data?.host) {
+        when (action) {
             "revoke" -> openHealthPermissionSettings()
             "revoke-auto" -> revokeHealthPermissions()
             "sync" -> syncExercises()
@@ -198,6 +217,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(NativeHealthNonceRegistry.EXTRA_NONCE, healthNonce)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -206,6 +230,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        healthNonce = savedInstanceState?.getString(NativeHealthNonceRegistry.EXTRA_NONCE) ?: ""
         // Activity di servizio invisibile: la WebView del Profilo resta sotto.
         // Non mostrare piu' la vecchia schermata con i tre pulsanti.
         status = TextView(this)
@@ -245,8 +270,7 @@ class MainActivity : ComponentActivity() {
         homePayload.put(part, tagged(data))
         homePending -= 1
         if (homePending == 0) {
-            val target=Intent(this,WebViewLauncherActivity::class.java).apply {
-                flags=Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            val target=webViewTarget().apply {
                 putExtra("healthconnect_home",homePayload.toString())
             }
             startActivity(target)
@@ -292,8 +316,7 @@ class MainActivity : ComponentActivity() {
 
     private fun sendStepsResult(result: JSONObject) {
         if (homePending > 0) { addHomeResult("steps",result); return }
-        val target = Intent(this, WebViewLauncherActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val target = webViewTarget().apply {
             putExtra("healthconnect_steps", result.toString())
         }
         startActivity(target)
@@ -361,8 +384,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendExerciseResult(result: JSONObject) {
-        val target = Intent(this, WebViewLauncherActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val target = webViewTarget().apply {
             putExtra("healthconnect_sync", result.toString())
         }
         startActivity(target)
@@ -569,8 +591,7 @@ class MainActivity : ComponentActivity() {
             addHomeResult(if (extraName == "healthconnect_sleep") "sleep" else "vitals",result)
             return
         }
-        val target = Intent(this, WebViewLauncherActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        val target = webViewTarget().apply {
             putExtra(extraName, result.toString())
         }
         startActivity(target)
