@@ -1,0 +1,14 @@
+# Signing material must never be committed.
+*.jks
+*.keystore
+keystore.properties
+*.p12
+
+# Local Android/Gradle state and build output.
+local.properties
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
