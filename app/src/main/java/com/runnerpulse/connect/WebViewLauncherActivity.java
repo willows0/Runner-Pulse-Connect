@@ -28,7 +28,6 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
-import android.webkit.JavascriptInterface;
 import org.json.JSONObject;
 import android.webkit.WebViewClient;
 import android.webkit.ValueCallback;
@@ -306,8 +305,9 @@ public final class WebViewLauncherActivity extends Activity {
     private String pendingNativeCallPath;
     private static String validIncomingCallPath(Intent intent) {
         if(intent == null)return null;
-        String path=intent.getStringExtra("runnerpulse_notification_path");
-        if(path==null||path.length()>512||!path.startsWith("/index.html?"))return null;
+        String path=NativeBridgeSecurity.canonicalNotificationPath(
+                intent.getStringExtra("runnerpulse_notification_path"));
+        if(path==null||!path.startsWith("/index.html?"))return null;
         try {
             Uri uri=Uri.parse(HOME.substring(0,HOME.length()-1)+path);
             if(!"1".equals(uri.getQueryParameter("community")))return null;
@@ -404,16 +404,24 @@ public final class WebViewLauncherActivity extends Activity {
             intent.setAction(Intent.ACTION_VIEW);
             intent.setData(Uri.parse("runnerpulseconnect://" + action));
             if ("home-samsung".equals(action)) intent.putExtra("rp_health_owner", samsungHealthOwner);
+            String nonce = NativeHealthNonceRegistry.get().issue(action);
+            if (nonce == null) throw new IllegalStateException("Health request nonce unavailable");
+            intent.putExtra(NativeHealthNonceRegistry.EXTRA_NONCE, nonce);
             startActivity(intent);
         } catch (Exception error) {
             android.util.Log.w("RunnerPulseHealth", "Impossibile avviare la lettura: " + action, error);
+            NativeHealthNonceRegistry.get().revoke(action);
             String next = healthQueue.abort(action);
             if (next != null) handler.post(() -> launchNativeHealth(next));
         }
     }
 
     private void finishNativeHealth(String resultType) {
+        String completedAction = healthQueue.current();
         String next = healthQueue.complete(resultType);
+        if (completedAction != null && !completedAction.equals(healthQueue.current())) {
+            NativeHealthNonceRegistry.get().revoke(completedAction);
+        }
         // Return control to the WebView before starting another transparent activity.
         if (next != null) handler.postDelayed(() -> launchNativeHealth(next), 350L);
     }
@@ -771,6 +779,197 @@ public final class WebViewLauncherActivity extends Activity {
         else emitPushToken(null, "Notifiche bloccate: abilita Runner Pulse nelle impostazioni Android.");
     }
 
+
+    /**
+     * Origin- and main-frame-scoped replacement for the legacy
+     * addJavascriptInterface bridge. A document-start shim preserves the
+     * existing RunnerPulseHealthNative method names for the current web app,
+     * but every call crosses WebMessageListener, where Android supplies the
+     * source origin and frame. If either AndroidX WebKit feature is missing,
+     * no native bridge is exposed at all rather than falling back to the
+     * frame-agnostic legacy interface.
+     */
+    private void installNativeBridge() {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)
+                || !androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            android.util.Log.w("RunnerPulseBridge",
+                    "WebMessage/document-start unavailable; native bridge disabled");
+            return;
+        }
+        java.util.Set<String> origins = new java.util.HashSet<>(java.util.Arrays.asList(
+                "https://runner-pulse-web.onrender.com",
+                "https://runner-pulse-avvio-production.up.railway.app"));
+        androidx.webkit.WebViewCompat.addWebMessageListener(web, "RunnerPulseNativeBridge",
+                origins,
+                (view, message, sourceOrigin, isMainFrame, reply) -> {
+                    if (!isMainFrame || sourceOrigin == null
+                            || !"https".equals(sourceOrigin.getScheme())
+                            || !trustedUrl(sourceOrigin.toString())
+                            || (sourceOrigin.getPort() != -1 && sourceOrigin.getPort() != 443)) return;
+                    final String raw = message.getData();
+                    if (raw == null || raw.length() > 6_000_000) return;
+                    runOnUiThread(() -> dispatchNativeBridge(raw));
+                });
+        String shim = "(()=>{"
+                + "const send=(action,args)=>{try{const bridge=window.RunnerPulseNativeBridge;"
+                + "if(bridge&&typeof bridge.postMessage==='function')"
+                + "bridge.postMessage(JSON.stringify({action:action,args:Array.from(args)}));}catch(e){}};"
+                + "const api={};"
+                + "['shareActivityPng','speakCoach','speakCoachMale','preparePhoneGps',"
+                + "'setPhoneGpsScreen','speakCoachFixed','stopCoachSpeech','openCoachVoiceSettings',"
+                + "'startCoachConversation','stopCoachConversation','exportRunnerPulseFile',"
+                + "'requestSpeechInput','openTestUpdate','requestPushToken','requestPushStatusToken',"
+                + "'requestPermissionStatus','requestHealthAuthorization','requestHealthRevocation',"
+                + "'requestSteps','requestSamsungHomeHealth','requestHomeHealth','requestSleep',"
+                + "'requestVitals','requestExerciseSync'].forEach(name=>{api[name]=(...args)=>send(name,args);});"
+                + "Object.defineProperty(window,'RunnerPulseHealthNative',"
+                + "{value:Object.freeze(api),configurable:false,writable:false});"
+                + "})();";
+        androidx.webkit.WebViewCompat.addDocumentStartJavaScript(web, shim, origins);
+    }
+
+    private static String bridgeString(org.json.JSONArray args, int index, int maxLength) {
+        if (args == null || index < 0 || index >= args.length() || args.isNull(index)) return null;
+        Object value = args.opt(index);
+        if (!(value instanceof String)) return null;
+        String text = (String) value;
+        return text.length() <= maxLength ? text : null;
+    }
+
+    private void dispatchNativeBridge(String raw) {
+        if (!coachOrigin()) return;
+        final String action;
+        final org.json.JSONArray args;
+        try {
+            JSONObject request = new JSONObject(raw);
+            action = request.optString("action", "");
+            args = request.optJSONArray("args");
+        } catch (Exception ignored) {
+            return;
+        }
+        if (!NativeBridgeSecurity.isBridgeAction(action) || args == null || args.length() > 2) return;
+
+        switch (action) {
+            case "shareActivityPng": {
+                String encoded = bridgeString(args, 0, 5_000_000);
+                if (encoded == null) return;
+                if (SystemClock.elapsedRealtime() - lastActivityShare < 1200) return;
+                lastActivityShare = SystemClock.elapsedRealtime();
+                shareActivityImage(encoded);
+                return;
+            }
+            case "speakCoach":
+            case "speakCoachMale": {
+                String text = bridgeString(args, 0, 12000);
+                String requestId = bridgeString(args, 1, 64);
+                if (text == null || text.trim().isEmpty() || requestId == null
+                        || !requestId.matches("[0-9-]{1,64}")) return;
+                speakCoachLocal(text, requestId);
+                return;
+            }
+            case "speakCoachFixed": {
+                String text = bridgeString(args, 0, 12000);
+                String requestId = bridgeString(args, 1, 80);
+                if (text == null || requestId == null
+                        || !requestId.matches("[A-Za-z0-9-]{1,80}")) return;
+                speakCoachLocal(text, requestId);
+                return;
+            }
+            case "preparePhoneGps": {
+                String id = bridgeString(args, 0, 64);
+                if (id == null || !id.matches("[0-9-]{1,64}")) return;
+                preparePhoneGps(id);
+                return;
+            }
+            case "setPhoneGpsScreen": {
+                Object enabled = args.opt(0);
+                if (!(enabled instanceof Boolean)) return;
+                keepGpsScreen((Boolean) enabled);
+                return;
+            }
+            case "stopCoachSpeech":
+                stopCoachTts();
+                return;
+            case "openCoachVoiceSettings":
+                openVoiceSettings();
+                return;
+            case "startCoachConversation": {
+                String id = bridgeString(args, 0, 64);
+                if (id == null || !id.matches("[0-9-]{1,64}")) return;
+                startConversationRecognition(id);
+                return;
+            }
+            case "stopCoachConversation":
+                stopConversationRecognition();
+                return;
+            case "exportRunnerPulseFile": {
+                String name = bridgeString(args, 0, 128);
+                String text = bridgeString(args, 1, 2_000_000);
+                if (name == null || text == null) return;
+                exportRunnerPulseFile(name, text);
+                return;
+            }
+            case "requestSpeechInput":
+                startSpeechInput();
+                return;
+            case "openTestUpdate": {
+                String path = bridgeString(args, 0, 160);
+                if (path == null
+                        || !path.matches("/runner-pulse[.]apk[?]testTicket=[a-f0-9]{64}")) return;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW,
+                            Uri.parse(activeHome.substring(0, activeHome.length() - 1) + path)));
+                } catch (Exception ignored) { }
+                return;
+            }
+            case "requestPushToken":
+                obtainPushToken(true);
+                return;
+            case "requestPushStatusToken":
+                obtainPushToken(false);
+                return;
+            case "requestPermissionStatus":
+                requestNativeHealth("status");
+                return;
+            case "requestHealthAuthorization":
+                requestNativeHealth("authorize");
+                return;
+            case "requestHealthRevocation":
+                requestNativeHealth("revoke-auto");
+                return;
+            case "requestSteps":
+                requestNativeHealth("steps");
+                return;
+            case "requestSamsungHomeHealth": {
+                String uid = bridgeString(args, 0, 128);
+                if (uid == null || !uid.matches("[A-Za-z0-9_-]{1,128}")
+                        || healthQueue.contains("home-samsung")) return;
+                if (!allowHealthRequest("home-samsung")) return;
+                samsungHealthOwner = uid;
+                String next = healthQueue.enqueue("home-samsung");
+                if (next != null) launchNativeHealth(next);
+                return;
+            }
+            case "requestHomeHealth":
+                requestNativeHealth("home");
+                return;
+            case "requestSleep":
+                requestNativeHealth("sleep");
+                return;
+            case "requestVitals":
+                requestNativeHealth("vitals");
+                return;
+            case "requestExerciseSync":
+                requestNativeHealth("sync");
+                return;
+            default:
+                // isBridgeAction above is the allowlist; this is unreachable
+                // unless the allowlist and dispatch drift apart.
+        }
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         initCoachTts();
@@ -848,131 +1047,7 @@ public final class WebViewLauncherActivity extends Activity {
         try { versionMarker = " RunnerPulseVersion/" + getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); }
         catch (PackageManager.NameNotFoundException ignored) { }
         settings.setUserAgentString(settings.getUserAgentString() + " RunnerPulseAndroidWebView/1" + versionMarker);
-        web.addJavascriptInterface(new Object() {
-            @JavascriptInterface public void shareActivityPng(String encoded) {
-                // Only accepts a small, locally rendered PNG. Never reads arbitrary paths.
-                if (encoded == null || encoded.length() > 5_000_000) return;
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    if (SystemClock.elapsedRealtime() - lastActivityShare < 1200) return;
-                    lastActivityShare = SystemClock.elapsedRealtime();
-                    shareActivityImage(encoded);
-                });
-            }
-
-            @JavascriptInterface public void speakCoach(String text,String requestId) {
-                if(text==null || text.trim().isEmpty() || text.length()>12000 || requestId==null || !requestId.matches("[0-9-]{1,64}"))return;
-                runOnUiThread(() -> speakCoachLocal(text,requestId));
-            }
-            @JavascriptInterface public void speakCoachMale(String text,String requestId) {
-                if(text==null || text.trim().isEmpty() || text.length()>12000 || requestId==null || !requestId.matches("[0-9-]{1,64}"))return;
-                runOnUiThread(() -> speakCoachLocal(text,requestId));
-            }
-            // New capability marker: older clients may still require manual selection.
-            @JavascriptInterface public void preparePhoneGps(String id){
-                if(id==null||!id.matches("[0-9-]{1,64}"))return;
-                runOnUiThread(() -> WebViewLauncherActivity.this.preparePhoneGps(id));
-            }
-            @JavascriptInterface public void setPhoneGpsScreen(boolean enabled){runOnUiThread(() -> keepGpsScreen(enabled));}
-            @JavascriptInterface public void speakCoachFixed(String text,String requestId) {
-                if(text==null || text.length()>12000 || requestId==null || !requestId.matches("[A-Za-z0-9-]{1,80}"))return;
-                runOnUiThread(() -> speakCoachLocal(text,requestId));
-            }
-            @JavascriptInterface public void stopCoachSpeech() {
-                runOnUiThread(() -> { if (web!=null && web.getUrl()!=null && trustedUrl(web.getUrl())) stopCoachTts(); });
-            }
-            @JavascriptInterface public void openCoachVoiceSettings(){runOnUiThread(() -> openVoiceSettings());}
-            @JavascriptInterface public void startCoachConversation(String id){
-                if(id==null||!id.matches("[0-9-]{1,64}"))return;
-                runOnUiThread(() -> startConversationRecognition(id));
-            }
-            @JavascriptInterface public void stopCoachConversation(){runOnUiThread(() -> stopConversationRecognition());}
-            @JavascriptInterface public void exportRunnerPulseFile(String name,String text){runOnUiThread(() -> WebViewLauncherActivity.this.exportRunnerPulseFile(name,text));}
-            @JavascriptInterface public void requestSpeechInput() {
-                runOnUiThread(() -> {
-                    // Consentito soltanto al sito Runner Pulse caricato via HTTPS.
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    startSpeechInput();
-                });
-            }
-            @JavascriptInterface public void openTestUpdate(String path) {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    if (path == null || !path.matches("/runner-pulse[.]apk[?]testTicket=[a-f0-9]{64}")) return;
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(activeHome.substring(0,activeHome.length()-1) + path))); }
-                    catch (Exception ignored) { }
-                });
-            }
-            @JavascriptInterface public void requestPushToken() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    obtainPushToken(true);
-                });
-            }
-            @JavascriptInterface public void requestPushStatusToken() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    obtainPushToken(false);
-                });
-            }
-            @JavascriptInterface public void requestPermissionStatus() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("status");
-                });
-            }
-            @JavascriptInterface public void requestHealthAuthorization() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("authorize");
-                });
-            }
-            @JavascriptInterface public void requestHealthRevocation() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("revoke-auto");
-                });
-            }
-            @JavascriptInterface public void requestSteps() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("steps");
-                });
-            }
-            @JavascriptInterface public void requestSamsungHomeHealth(String uid) {
-                runOnUiThread(() -> {
-                    if (!coachOrigin() || uid == null || !uid.matches("[A-Za-z0-9_-]{1,128}") || healthQueue.contains("home-samsung")) return;
-                    if (!allowHealthRequest("home-samsung")) return;
-                    samsungHealthOwner = uid;
-                    String next = healthQueue.enqueue("home-samsung");
-                    if (next != null) launchNativeHealth(next);
-                });
-            }
-            @JavascriptInterface public void requestHomeHealth() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("home");
-                });
-            }
-            @JavascriptInterface public void requestSleep() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("sleep");
-                });
-            }
-            @JavascriptInterface public void requestVitals() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("vitals");
-                });
-            }
-            @JavascriptInterface public void requestExerciseSync() {
-                runOnUiThread(() -> {
-                    if (web == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return;
-                    requestNativeHealth("sync");
-                });
-            }
-        }, "RunnerPulseHealthNative");
+        installNativeBridge();
         // R563: origin-scoped control channel (no audio samples or recording data).
         // Android Chromium sometimes fails to select the communication input
         // unless its host prepares MODE_IN_COMMUNICATION before WebRTC capture.
@@ -1336,6 +1411,7 @@ public final class WebViewLauncherActivity extends Activity {
                 if ("sync".equals(awaiting) && web != null) {
                     web.evaluateJavascript("window.dispatchEvent(new CustomEvent('runnerpulse:health-sync',{detail:{error:'Lettura interrotta. Riprova dal Profilo.'}}))", null);
                 }
+                NativeHealthNonceRegistry.get().revoke(awaiting);
                 String next = healthQueue.abort(awaiting);
                 if (next != null) handler.postDelayed(() -> launchNativeHealth(next), 350L);
             }, 1500L);
@@ -1349,8 +1425,10 @@ public final class WebViewLauncherActivity extends Activity {
     }
     private void receiveNotificationTap(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("runnerpulse_notification_path")) return;
-        String path = intent.getStringExtra("runnerpulse_notification_path");
+        String path = NativeBridgeSecurity.canonicalNotificationPath(
+                intent.getStringExtra("runnerpulse_notification_path"));
         intent.removeExtra("runnerpulse_notification_path");
+        if (path == null) return;
         // When an Answer arrives during a cold load, keep the current page
         // navigation intact and send it straight to the WebRTC call handler
         // as soon as the app DOM is ready. Never perform a second cold load.
@@ -1418,70 +1496,135 @@ public final class WebViewLauncherActivity extends Activity {
             }
         }
     }
-    private void receiveHealthCallback(Intent intent) {
-        if (web == null || intent == null || !intent.hasExtra("healthconnect_result")) return;
+    /**
+     * Consumes a Health result only when it answers the currently pending
+     * request, carries that request's one-use nonce, and the WebView is on a
+     * trusted Runner Pulse origin. The returned payload is re-serialized JSON,
+     * never the raw Intent extra.
+     */
+    private String acceptHealthPayload(Intent intent, String extra, String resultType) {
+        if (web == null || intent == null || !intent.hasExtra(extra)) return null;
+        String payload = intent.getStringExtra(extra);
+        String nonce = intent.getStringExtra(NativeHealthNonceRegistry.EXTRA_NONCE);
+        intent.removeExtra(extra);
+        intent.removeExtra(NativeHealthNonceRegistry.EXTRA_NONCE);
+        String active = healthQueue.current();
+        if (active == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return null;
+        boolean expected = active.equals(resultType)
+                || ("home-samsung".equals(active) && "home".equals(resultType))
+                || ("permission".equals(resultType) && ("status".equals(active)
+                    || "authorize".equals(active) || "revoke".equals(active)
+                    || "revoke-auto".equals(active)));
+        if (!expected) return null;
+        if (!NativeHealthNonceRegistry.get().consume(active, nonce)) return null;
+        String canonical = NativeBridgeSecurity.canonicalHealthPayload(payload);
+        if (canonical == null) finishNativeHealth(resultType);
+        return canonical;
+    }
+
+    private boolean acceptHealthPermission(Intent intent) {
+        if (web == null || intent == null || !intent.hasExtra("healthconnect_result")) return false;
         String result = intent.getStringExtra("healthconnect_result");
+        String nonce = intent.getStringExtra(NativeHealthNonceRegistry.EXTRA_NONCE);
         intent.removeExtra("healthconnect_result");
-        if (result == null || !result.matches("authorized|partial|denied|error|unavailable")) return;
-        // Aggiorna il pulsante nella pagina corrente senza ricaricare la WebView.
+        intent.removeExtra(NativeHealthNonceRegistry.EXTRA_NONCE);
+        String active = healthQueue.current();
+        if (active == null || web.getUrl() == null || !trustedUrl(web.getUrl())) return false;
+        if (!("status".equals(active) || "authorize".equals(active)
+                || "revoke".equals(active) || "revoke-auto".equals(active))) return false;
+        if (!NativeHealthNonceRegistry.get().consume(active, nonce)) return false;
+        if (result == null || !result.matches("authorized|partial|denied|error|unavailable")) {
+            finishNativeHealth("permission");
+            return false;
+        }
         String js = "window.dispatchEvent(new CustomEvent('runnerpulse:health-permission-status',{detail:{status:"
             + JSONObject.quote(result) + "}}))";
-        web.post(() -> web.evaluateJavascript(js, null));
-        finishNativeHealth("permission");
+        web.post(() -> {
+            if (web != null && web.getUrl() != null && trustedUrl(web.getUrl())) {
+                web.evaluateJavascript(js, null);
+            }
+        });
+        return true;
     }
+
+    private void emitHealthPayload(String event, String canonicalPayload) {
+        String js = "window.dispatchEvent(new CustomEvent(" + JSONObject.quote(event)
+                + ",{detail:" + canonicalPayload + "}))";
+        web.post(() -> {
+            if (web != null && web.getUrl() != null && trustedUrl(web.getUrl())) {
+                web.evaluateJavascript(js, null);
+            }
+        });
+    }
+
+    private void receiveHealthCallback(Intent intent) {
+        if (acceptHealthPermission(intent)) finishNativeHealth("permission");
+    }
+
     private void receiveHealthSteps(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("healthconnect_steps")) return;
-        String payload = intent.getStringExtra("healthconnect_steps");
-        intent.removeExtra("healthconnect_steps");
+        String payload = acceptHealthPayload(intent, "healthconnect_steps", "steps");
         if (payload == null) return;
-        try { new JSONObject(payload); } catch (Exception e) { return; }
-        String js = "window.dispatchEvent(new CustomEvent('runnerpulse:health-steps',{detail:" + payload + "}))";
-        web.post(() -> web.evaluateJavascript(js, null));
+        emitHealthPayload("runnerpulse:health-steps", payload);
         finishNativeHealth("steps");
     }
+
     private void receiveHealthHome(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("healthconnect_home")) return;
-        String payload=intent.getStringExtra("healthconnect_home");
-        intent.removeExtra("healthconnect_home");
+        String payload = acceptHealthPayload(intent, "healthconnect_home", "home");
         if (payload == null) return;
         try {
-            JSONObject parts=new JSONObject(payload);
-            StringBuilder js=new StringBuilder();
-            for (String part: new String[]{"steps","sleep","vitals"}) {
-                JSONObject data=parts.optJSONObject(part);
+            JSONObject parts = new JSONObject(payload);
+            StringBuilder js = new StringBuilder();
+            for (String part : new String[]{"steps", "sleep", "vitals"}) {
+                JSONObject data = parts.optJSONObject(part);
                 if (data == null) continue;
-                String event=part.equals("steps")?"runnerpulse:health-steps":part.equals("sleep")?"runnerpulse:health-sleep":"runnerpulse:health-vitals";
-                js.append("window.dispatchEvent(new CustomEvent(").append(JSONObject.quote(event)).append(",{detail:").append(data.toString()).append("}));");
+                String event = part.equals("steps") ? "runnerpulse:health-steps"
+                        : part.equals("sleep") ? "runnerpulse:health-sleep"
+                        : "runnerpulse:health-vitals";
+                js.append("window.dispatchEvent(new CustomEvent(")
+                        .append(JSONObject.quote(event)).append(",{detail:")
+                        .append(data.toString()).append("}));");
             }
-            if (js.length()>0) web.post(() -> web.evaluateJavascript(js.toString(),null));
+            if (js.length() > 0) {
+                final String script = js.toString();
+                web.post(() -> {
+                    if (web != null && web.getUrl() != null && trustedUrl(web.getUrl())) {
+                        web.evaluateJavascript(script, null);
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+            // acceptHealthPayload already proved this is a JSON object; a
+            // malformed nested part simply produces no event.
+        }
         finishNativeHealth("home");
-        } catch (Exception ignored) { }
     }
+
     private void receiveHealthSleep(Intent intent) {
-        emitNativeResult(intent,"healthconnect_sleep","runnerpulse:health-sleep");
+        emitNativeResult(intent, "healthconnect_sleep", "runnerpulse:health-sleep", "sleep");
     }
+
     private void receiveHealthVitals(Intent intent) {
-        emitNativeResult(intent,"healthconnect_vitals","runnerpulse:health-vitals");
+        emitNativeResult(intent, "healthconnect_vitals", "runnerpulse:health-vitals", "vitals");
     }
-    private void emitNativeResult(Intent intent,String extra,String event) {
+
+    private void emitNativeResult(Intent intent, String extra, String event, String resultType) {
         if (web == null || intent == null || !intent.hasExtra(extra)) return;
-        String payload=intent.getStringExtra(extra);
-        intent.removeExtra(extra);
+        String payload = acceptHealthPayload(intent, extra, resultType);
         if (payload == null) return;
-        try { new JSONObject(payload); } catch (Exception e) { return; }
-        String js="window.dispatchEvent(new CustomEvent(" + JSONObject.quote(event) + ",{detail:" + payload + "}))";
-        web.post(() -> web.evaluateJavascript(js,null));
-        finishNativeHealth("healthconnect_sleep".equals(extra) ? "sleep" : "vitals");
+        emitHealthPayload(event, payload);
+        finishNativeHealth(resultType);
     }
+
     private void receiveHealthSync(Intent intent) {
         if (web == null || intent == null || !intent.hasExtra("healthconnect_sync")) return;
-        String payload = intent.getStringExtra("healthconnect_sync");
-        intent.removeExtra("healthconnect_sync");
+        String payload = acceptHealthPayload(intent, "healthconnect_sync", "sync");
         if (payload == null) return;
-        String js = "window.dispatchEvent(new CustomEvent('runnerpulse:health-sync',{detail:" + payload + "}))";
-        web.post(() -> web.evaluateJavascript(js, null));
+        emitHealthPayload("runnerpulse:health-sync", payload);
         finishNativeHealth("sync");
     }
+
     private void receiveCalendarCallback(Intent intent) {
         if (web == null || intent == null || intent.getData() == null) return;
         Uri uri=intent.getData();
