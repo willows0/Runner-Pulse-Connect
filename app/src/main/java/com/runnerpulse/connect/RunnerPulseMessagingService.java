@@ -177,6 +177,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
         NotificationChannel channel=manager.getNotificationChannel(CALL_CHANNEL);
         if(channel!=null&&channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return;
         if(expiresAt>0&&expiresAt<=System.currentTimeMillis())return;
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)return;
         manager.notify(id.hashCode(),call.build());
         // Draw the call screen immediately. A network acknowledgement must not
         // delay the visible incoming-call UI on a slow mobile connection.
@@ -243,6 +244,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
         notification.setFullScreenIntent(fullScreen,true);
         if(expiresAt<=System.currentTimeMillis())return;
+        if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)return;
         manager.notify(id.hashCode(),notification.build());
         WebViewLauncherActivity.showIncomingGroupCallIfForeground(id,group,groupName,caller,video?"video":"audio",expiresAt);
     }
@@ -286,7 +288,8 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
                 .setSmallIcon(R.mipmap.ic_launcher).setContentTitle(title).setContentText(body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
                 .setAutoCancel(true).setContentIntent(open);
-            getSystemService(NotificationManager.class).notify(94711, notification.build());
+            if (Build.VERSION.SDK_INT < 33 || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED)
+                getSystemService(NotificationManager.class).notify(94711, notification.build());
             return;
         }
         if (update || testUpdate) {
@@ -316,6 +319,7 @@ public final class RunnerPulseMessagingService extends FirebaseMessagingService 
             n.addAction(android.R.drawable.stat_sys_download, "Aggiorna", action);
             n.setStyle(new NotificationCompat.BigTextStyle().bigText(body));
         }
-        getSystemService(NotificationManager.class).notify(data.getOrDefault("tag", "runnerpulse-coach").hashCode(), n.build());
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED)
+            getSystemService(NotificationManager.class).notify(data.getOrDefault("tag", "runnerpulse-coach").hashCode(), n.build());
     }
 }

@@ -117,10 +117,13 @@ public final class PhoneGpsService extends Service implements LocationListener {
         try{
             if(Build.VERSION.SDK_INT>=29)startForeground(NOTIFICATION,notification(),android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);else startForeground(NOTIFICATION,notification());
             removeUpdates();
+            if(ContextCompat.checkSelfPermission(this,android.Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){pause("Autorizza la posizione precisa e riprova.");return START_NOT_STICKY;}
             if(!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)){pause("Attiva il GPS e riprova.");return START_NOT_STICKY;}
             PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"RunnerPulse:PhoneGps");wake.setReferenceCounted(false);wake.acquire(PhoneGpsTrack.MAX_ACTIVE_MS+60000);
             acquiringAt=SystemClock.elapsedRealtime();lastCheckpoint=acquiringAt;
-            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,this,Looper.getMainLooper());handler.postDelayed(tick,1000);
+            try{manager.requestLocationUpdates(LocationManager.GPS_PROVIDER,1000L,0f,this,Looper.getMainLooper());}
+            catch(SecurityException e){pause("Permesso GPS non disponibile. Autorizza la posizione precisa e riprova.");return START_NOT_STICKY;}
+            handler.postDelayed(tick,1000);
         }catch(Exception e){end("GPS non disponibile. Controlla le autorizzazioni.");}
         return START_NOT_STICKY;
     }
@@ -145,7 +148,7 @@ public final class PhoneGpsService extends Service implements LocationListener {
     @Override public void onProviderEnabled(String provider){}
     @Override public void onStatusChanged(String provider,int status,Bundle extras){}
     private void removeUpdates(){handler.removeCallbacks(tick);try{if(manager!=null)manager.removeUpdates(this);}catch(Exception ignored){}if(wake!=null){if(wake.isHeld())wake.release();wake=null;}}
-    private void pause(String status){if(recording==null)return;removeUpdates();recording.freeze();recording.phase="paused";recording.status=status;checkpoint(this,recording);getSystemService(NotificationManager.class).notify(NOTIFICATION,notification());}
+    private void pause(String status){if(recording==null)return;removeUpdates();recording.freeze();recording.phase="paused";recording.status=status;checkpoint(this,recording);NotificationManager n=getSystemService(NotificationManager.class);if(n!=null&&(Build.VERSION.SDK_INT<33||ContextCompat.checkSelfPermission(this,android.Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED))n.notify(NOTIFICATION,notification());}
     private void end(String status){removeUpdates();if(recording!=null)finishDraft(this,recording,status);recording=null;stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
     @Override public void onDestroy(){removeUpdates();if(recording!=null&&recording==active){finishDraft(this,recording,"Registrazione interrotta. Salva i dati disponibili.");}recording=null;if(live==this)live=null;super.onDestroy();}
     @Override public IBinder onBind(Intent i){return null;}
