@@ -2,6 +2,7 @@ package com.runnerpulse.connect;
 
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -43,7 +44,13 @@ final class NativeBridgeSecurity {
         if (payload == null || payload.isEmpty()
                 || payload.length() > MAX_HEALTH_PAYLOAD_CHARS) return null;
         try {
-            return new JSONObject(payload).toString();
+            // JSONObject(String) alone ignores trailing text on Android, so
+            // require the object to consume the whole payload (apart from
+            // whitespace) before re-serializing it.
+            JSONTokener tokener = new JSONTokener(payload);
+            Object value = tokener.nextValue();
+            if (!(value instanceof JSONObject) || tokener.nextClean() != 0) return null;
+            return ((JSONObject) value).toString();
         } catch (JSONException | RuntimeException ignored) {
             return null;
         }
