@@ -4,7 +4,12 @@ on:
   pull_request:
     paths:
       - 'app/src/main/**'
+      - 'app/src/test/**'
       - 'app/build.gradle'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'app/google-services.json'
       - '.github/workflows/android-apk.yml'
   push:
     branches: [main]
@@ -34,8 +39,8 @@ jobs:
           test -f "$ANDROID_HOME/platforms/android-36/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
-      - name: Compila APK di prova
-        run: gradle :app:assembleDebug --no-daemon
+      - name: Test unitari, lint e APK di prova
+        run: gradle :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: Runner-Pulse-Connect-APK

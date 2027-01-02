@@ -25,6 +25,8 @@ public class NativeBridgeSecurityTest {
         assertNull(NativeBridgeSecurity.canonicalHealthPayload(
                 "alert(document.cookie)"));
         assertNull(NativeBridgeSecurity.canonicalHealthPayload("[1,2,3]"));
+        assertEquals("{\"records\":[]}", NativeBridgeSecurity.canonicalHealthPayload(
+                "  {\"records\":[]} \n"));
     }
 
     @Test

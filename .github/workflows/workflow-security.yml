@@ -1,0 +1,74 @@
+name: Runner Pulse - Sicurezza workflow
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'app/build.gradle'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - 'app/build.gradle'
+
+permissions:
+  contents: read
+
+jobs:
+  guardie:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nessun materiale di firma negli artifact
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path('.github/workflows')
+          failures = []
+
+          # Build forbidden markers dynamically so this guard does not match
+          # its own source when scanning the workflow directory.
+          private_markers = ['.' + 'jks', '.' + 'keystore', 'keystore' + '-privato']
+          generation_marker = 'keytool ' + '-genkeypair'
+          secret_marker = 'secrets' + '.'
+
+          for path in sorted(root.glob('*.yml')):
+              if path.name == 'workflow-security.yml':
+                  continue
+              text = path.read_text(encoding='utf-8')
+              if 'upload-artifact' in text:
+                  # Inspect each artifact block rather than the whole file:
+                  # signed builds may legitimately mention a temporary
+                  # keystore elsewhere while uploading only APK/AAB output.
+                  blocks = re.split(r'(?m)^(?=\s*- (?:name|uses):)', text)
+                  for block in blocks:
+                      if 'upload-artifact' not in block:
+                          continue
+                      lowered = block.lower()
+                      if any(marker in lowered for marker in private_markers):
+                          failures.append(f'{path}: artifact contiene materiale di firma')
+              if path.name == 'genera-firma.yml':
+                  if generation_marker in text:
+                      failures.append(f'{path}: generazione chiave in CI non consentita')
+                  if secret_marker in text:
+                      failures.append(f'{path}: il workflow disabilitato non deve leggere secret')
+                  if 'upload-artifact' in text:
+                      failures.append(f'{path}: il workflow disabilitato non deve caricare artifact')
+
+          aab = (root / 'android-play-aab.yml').read_text(encoding='utf-8')
+          stale = ["versionCode='" + "50'", "versionName='" + "5.0'", 'code' + '50']
+          for marker in stale:
+              if marker in aab:
+                  failures.append(f'android-play-aab.yml: versione hardcoded obsoleta {marker}')
+          if '$1 == "versionCode"' not in aab or '$1 == "versionName"' not in aab:
+              failures.append('android-play-aab.yml: versione non letta da app/build.gradle')
+
+          if failures:
+              print('\n'.join(failures), file=sys.stderr)
+              raise SystemExit(1)
+          print('Guardie workflow OK')
+          PY
